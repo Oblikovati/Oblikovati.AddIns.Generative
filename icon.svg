@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Oblikovati Generative Design Workbench">
+  <title>Oblikovati Generative Design</title>
+  <desc>Organic topology-optimized bracket connecting two preserve bosses around an obstacle void.</desc>
+  <g id="layer-truss">
+    <path d="M14,18 C24,18 28,28 32,32 C36,28 40,18 50,18 L50,26 C43,26 39,34 39,40 C39,45 43,48 50,48 L50,54 C38,54 35,46 32,42 C29,46 26,54 14,54 L14,48 C21,48 25,45 25,40 C25,34 21,26 14,26 Z" fill="#D2D7E2" stroke="#181B22" stroke-width="2.0" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-preserve">
+    <circle cx="14" cy="22" r="6" fill="#22C55E" stroke="#14532D" stroke-width="1.8"/>
+    <circle cx="50" cy="22" r="6" fill="#22C55E" stroke="#14532D" stroke-width="1.8"/>
+    <circle cx="14" cy="51" r="5" fill="#22C55E" stroke="#14532D" stroke-width="1.8"/>
+    <circle cx="50" cy="51" r="5" fill="#22C55E" stroke="#14532D" stroke-width="1.8"/>
+  </g>
+  <g id="layer-obstacle">
+    <circle cx="32" cy="18" r="5" fill="#EF4444" fill-opacity="0.85" stroke="#7F1D1D" stroke-width="1.6"/>
+  </g>
+</svg>
