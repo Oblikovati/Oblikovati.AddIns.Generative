@@ -290,18 +290,21 @@ func (g *BrickGrid) ForEachSolidVoxel(visit func(elemIdx, vx, vy, vz int, flag V
 }
 
 func visitBrickSolidVoxels(b *Brick, elemIdx int, visit func(elemIdx, vx, vy, vz int, flag VoxelFlag)) int {
-	bc := b.Coord
 	for slot, f := range b.Flags {
 		if !IsSolidElement(f) {
 			continue
 		}
-		vx := bc.BX*BrickEdge + slot%BrickEdge
-		vy := bc.BY*BrickEdge + (slot/BrickEdge)%BrickEdge
-		vz := bc.BZ*BrickEdge + slot/(BrickEdge*BrickEdge)
+		vx, vy, vz := globalVoxelCoord(b.Coord, slot)
 		visit(elemIdx, vx, vy, vz, f)
 		elemIdx++
 	}
 	return elemIdx
+}
+
+func globalVoxelCoord(bc BrickCoord, slot int) (int, int, int) {
+	return bc.BX*BrickEdge + slot%BrickEdge,
+		bc.BY*BrickEdge + (slot/BrickEdge)%BrickEdge,
+		bc.BZ*BrickEdge + slot/(BrickEdge*BrickEdge)
 }
 
 func (g *BrickGrid) pageOffset(c BrickCoord) int {

@@ -130,7 +130,10 @@ func sampleEvaluatedNormals(bodyID, faceKey string, samples []voxel.FaceSample, 
 	for i, s := range samples {
 		pts[i] = s.CentroidMM
 	}
-	norms, _ := eval.ClosestNormals(bodyID, faceKey, pts)
+	norms, err := eval.ClosestNormals(bodyID, faceKey, pts)
+	if err != nil {
+		return nil
+	}
 	return norms
 }
 

@@ -167,7 +167,7 @@ func dispatchSurfaceLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets 
 
 func appendGravityLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, ld model.StructuralLoad, densityKgM3 float64) error {
 	if densityKgM3 <= 0 {
-		return fmt.Errorf("bc: Gravity load requires positive material density (got %v kg/m^3)", densityKgM3)
+		return fmt.Errorf("bc: Gravity load got density=%v kg/m^3 (expected > 0)", densityKgM3)
 	}
 	dir := rawLoadVector(ld.Direction, ld.Magnitude)
 	pitchM := grid.PitchMM * 1e-3

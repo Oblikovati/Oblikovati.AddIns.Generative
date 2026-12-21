@@ -33,6 +33,7 @@ func (d *Device) RunSIMPGPU(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoad
 	if err != nil {
 		return nil, err
 	}
+	defer d.TrimIdleBuffers()
 	return d.executeGPUSIMPLoop(pipes, grid, k0, loadCases, cfg)
 }
 
@@ -200,7 +201,7 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 		}
 		history = append(history, entry)
 	}
-	if err := d.projectFinalGPUDensities(pipes, st, beta); err != nil {
+	if err := d.projectGPUDensities(pipes, st, beta, true); err != nil {
 		return nil, err
 	}
 	return buildGPUSIMPResult(st, history), nil
@@ -215,7 +216,7 @@ func buildGPUSIMPResult(st *gpuSIMPState, history []cpu.SIMPStepLog) *cpu.SIMPRe
 }
 
 func (d *Device) runOneGPUSIMPStep(pipes solverPipelines, st *gpuSIMPState, step int, beta float64) (cpu.SIMPStepLog, error) {
-	if err := d.projectStepGPUDensities(pipes, st, beta); err != nil {
+	if err := d.projectGPUDensities(pipes, st, beta, false); err != nil {
 		return cpu.SIMPStepLog{}, err
 	}
 	// Release filter SSBOs before MGCG so combined peak VRAM stays strictly < 900 MB at 12M DOFs!
@@ -232,7 +233,7 @@ func (d *Device) runOneGPUSIMPStep(pipes solverPipelines, st *gpuSIMPState, step
 	return cpu.SIMPStepLog{Step: step, Compliance: comp, VolFrac: volFrac, Beta: beta, MaxChange: maxChg, CGIterSum: iters}, nil
 }
 
-func (d *Device) projectStepGPUDensities(pipes solverPipelines, st *gpuSIMPState, beta float64) error {
+func (d *Device) projectGPUDensities(pipes solverPipelines, st *gpuSIMPState, beta float64, wantHat bool) error {
 	fs, err := d.openFilterSession(pipes, st.grid, st.frozenU32, st.cfg.FilterRadiusMM)
 	if err != nil {
 		return err
@@ -241,19 +242,7 @@ func (d *Device) projectStepGPUDensities(pipes solverPipelines, st *gpuSIMPState
 	if err := d.dispatchFilterAndHeaviside(fs, st.rho, beta, st.cfg); err != nil {
 		return err
 	}
-	return d.downloadStepFields(fs, &st.fields, false)
-}
-
-func (d *Device) projectFinalGPUDensities(pipes solverPipelines, st *gpuSIMPState, beta float64) error {
-	fs, err := d.openFilterSession(pipes, st.grid, st.frozenU32, st.cfg.FilterRadiusMM)
-	if err != nil {
-		return err
-	}
-	defer d.freeHandles(fs.handles)
-	if err := d.dispatchFilterAndHeaviside(fs, st.rho, beta, st.cfg); err != nil {
-		return err
-	}
-	return d.downloadStepFields(fs, &st.fields, true)
+	return d.downloadStepFields(fs, &st.fields, wantHat)
 }
 
 func (d *Device) dispatchFilterAndHeaviside(fs *gpuFilterSession, rho []float64, beta float64, cfg cpu.SIMPConfig) error {

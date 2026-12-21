@@ -165,13 +165,14 @@ func assembleBandedProjectedMatrix(op *LevelOperator, old2New []int, n, ld int) 
 func addComplementBlockToBand(band []float64, base, ld int, p bc.Mat3) {
 	for rc := range 9 {
 		r, c := rc/3, rc%3
-		if c <= r {
-			comp := -p[rc]
-			if r == c {
-				comp += 1.0
-			}
-			band[(base+r)*ld+(r-c)] += comp
+		if c > r {
+			continue
 		}
+		comp := -p[rc]
+		if r == c {
+			comp += 1.0
+		}
+		band[(base+r)*ld+(r-c)] += comp
 	}
 }
 

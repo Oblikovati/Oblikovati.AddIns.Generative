@@ -165,31 +165,47 @@ func (e *Engine) startRolePick(role model.BodyRole) error {
 
 func (e *Engine) onViewportPicked(raw []byte) {
 	var ev wire.ViewportPickedEvent
-	if err := json.Unmarshal(raw, &ev); err != nil || ev.Cancelled || ev.BodyKey == "" {
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode viewport pick event failed", "err", err)
 		return
 	}
-	e.mu.Lock()
-	e.drafts.target.bodyKey = ev.BodyKey
-	if ev.FaceKey != "" {
-		fk := strings.TrimPrefix(ev.FaceKey, ev.BodyKey+":")
-		e.drafts.target.faceKeys = []string{fk}
-		e.drafts.target.faceRefs = []faceTargetRef{{bodyKey: ev.BodyKey, faceKey: fk}}
+	if ev.Cancelled || ev.BodyKey == "" {
+		return
 	}
-	e.mu.Unlock()
+	e.recordViewportPickTarget(ev.BodyKey, ev.FaceKey)
+}
+
+func (e *Engine) recordViewportPickTarget(bodyKey, faceKey string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.drafts.target.bodyKey = bodyKey
+	if faceKey != "" {
+		fk := strings.TrimPrefix(faceKey, bodyKey+":")
+		e.drafts.target.faceKeys = []string{fk}
+		e.drafts.target.faceRefs = []faceTargetRef{{bodyKey: bodyKey, faceKey: fk}}
+	}
 }
 
 func (e *Engine) onPanelReferencesChanged(raw []byte) {
 	var ev wire.PanelReferencesChangedEvent
-	if err := json.Unmarshal(raw, &ev); err != nil || len(ev.Refs) == 0 {
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode panel references event failed", "err", err)
 		return
 	}
+	if len(ev.Refs) == 0 {
+		return
+	}
+	e.recordPanelReferences(ev.ControlId, ev.Refs)
+}
+
+func (e *Engine) recordPanelReferences(ctrlID string, refs []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if ev.ControlId == space.CtrlSymmetryRef {
-		e.drafts.symmetry.ref = ev.Refs[0]
+	if ctrlID == space.CtrlSymmetryRef {
+		e.drafts.symmetry.ref = refs[0]
 		return
 	}
-	bodyKey, faces, pairs := parseEntityReferences(ev.Refs)
+	bodyKey, faces, pairs := parseEntityReferences(refs)
 	if bodyKey != "" {
 		e.drafts.target.bodyKey = bodyKey
 	}

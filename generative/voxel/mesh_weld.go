@@ -146,10 +146,11 @@ func (m *WeldedMesh) SamplesForFace(faceKey string) []FaceSample {
 	}
 	var out []FaceSample
 	for _, t := range m.Tris {
-		if t.FaceTag == tag {
-			if s, ok := m.triangleSample(t); ok {
-				out = append(out, s)
-			}
+		if t.FaceTag != tag {
+			continue
+		}
+		if s, ok := m.triangleSample(t); ok {
+			out = append(out, s)
 		}
 	}
 	return out

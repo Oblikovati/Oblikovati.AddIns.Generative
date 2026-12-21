@@ -270,25 +270,27 @@ func mergeSAHBin(a, b sahBin) sahBin {
 
 func bestSAHBinSplit(bins [sahBins]sahBin) int {
 	var right [sahBins]sahBin
-	for i := sahBins - 1; i >= 1; i-- {
-		if i < sahBins-1 {
-			right[i] = mergeSAHBin(bins[i], right[i+1])
-		} else {
-			right[i] = bins[i]
-		}
+	right[sahBins-1] = bins[sahBins-1]
+	for i := sahBins - 2; i >= 1; i-- {
+		right[i] = mergeSAHBin(bins[i], right[i+1])
 	}
 	bestCost, bestSplit := math.Inf(1), sahBins/2
 	var left sahBin
 	for i := range sahBins - 1 {
 		left = mergeSAHBin(left, bins[i])
-		if left.count > 0 && right[i+1].count > 0 {
-			cost := float64(left.count)*boxHalfArea(left.lo, left.hi) + float64(right[i+1].count)*boxHalfArea(right[i+1].lo, right[i+1].hi)
-			if cost < bestCost {
-				bestCost, bestSplit = cost, i+1
-			}
+		if cost, ok := evalSAHSplitCost(left, right[i+1]); ok && cost < bestCost {
+			bestCost, bestSplit = cost, i+1
 		}
 	}
 	return bestSplit
+}
+
+func evalSAHSplitCost(left, right sahBin) (float64, bool) {
+	if left.count == 0 || right.count == 0 {
+		return 0, false
+	}
+	cost := float64(left.count)*boxHalfArea(left.lo, left.hi) + float64(right.count)*boxHalfArea(right.lo, right.hi)
+	return cost, true
 }
 
 func partitionByBin(items []triBound, start, end, axis int, minC, span float64, splitBin int) int {

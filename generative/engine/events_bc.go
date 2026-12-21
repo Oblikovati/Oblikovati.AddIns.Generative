@@ -62,18 +62,24 @@ func parseEntityReferences(refs []string) (string, []string, []faceTargetRef) {
 	var faces []string
 	var pairs []faceTargetRef
 	for _, r := range refs {
-		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(r), "face:"), "body:")
-		if b, f, ok := strings.Cut(trimmed, ":"); ok && b != "" && f != "" {
-			if bodyKey == "" {
-				bodyKey = b
-			}
+		b, f := splitEntityReference(r)
+		if b != "" && bodyKey == "" {
+			bodyKey = b
+		}
+		if b != "" && f != "" {
 			faces = append(faces, f)
 			pairs = append(pairs, faceTargetRef{bodyKey: b, faceKey: f})
-		} else if trimmed != "" && bodyKey == "" {
-			bodyKey = trimmed
 		}
 	}
 	return bodyKey, faces, pairs
+}
+
+func splitEntityReference(raw string) (string, string) {
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "face:"), "body:")
+	if b, f, ok := strings.Cut(trimmed, ":"); ok && b != "" && f != "" {
+		return b, f
+	}
+	return trimmed, ""
 }
 
 func (e *Engine) applyBCDraftNumericEdit(ctrlID string, val float64) bool {

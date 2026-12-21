@@ -259,27 +259,33 @@ func buildParallelBVHs(meshes []*voxel.WeldedMesh) []*voxel.BVH {
 	built := make([]*voxel.BVH, len(meshes))
 	var wg sync.WaitGroup
 	for i, m := range meshes {
-		if m != nil && len(m.Tris) > 0 {
-			wg.Add(1)
-			go func(idx int, wm *voxel.WeldedMesh) {
-				defer wg.Done()
-				built[idx] = voxel.BuildBVH(wm)
-			}(i, m)
-		}
+		spawnMeshBVHBuild(&wg, built, i, m)
 	}
 	wg.Wait()
 	return built
+}
+
+func spawnMeshBVHBuild(wg *sync.WaitGroup, built []*voxel.BVH, idx int, wm *voxel.WeldedMesh) {
+	if wm == nil || len(wm.Tris) == 0 {
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		built[idx] = voxel.BuildBVH(wm)
+	}()
 }
 
 func appendRoleBVHs(dst *gpuPackedBVHs, meshes []*voxel.WeldedMesh, built []*voxel.BVH, role model.BodyRole) (int32, int32) {
 	start := int32(len(dst.roleRoots))
 	var cnt int32
 	for i, m := range meshes {
-		if m != nil && m.Role == role && built[i] != nil {
-			if root := appendBVHToGPU(dst, built[i]); root >= 0 {
-				dst.roleRoots = append(dst.roleRoots, root)
-				cnt++
-			}
+		if m == nil || m.Role != role || built[i] == nil {
+			continue
+		}
+		if root := appendBVHToGPU(dst, built[i]); root >= 0 {
+			dst.roleRoots = append(dst.roleRoots, root)
+			cnt++
 		}
 	}
 	return start, cnt

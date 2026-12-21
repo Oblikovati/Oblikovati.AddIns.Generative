@@ -386,6 +386,8 @@ func TestGPUDualOverlappingRemoteConstraintsAndLargeCoordFilterParity(t *testing
 	simpCfg.MaxSteps = 2
 	simpCfg.FilterRadiusMM = 2.2
 	simpCfg.Solve.MGLevels = 1
+	// Cap MaxIters=2 so v.bufZ is non-zero on exit, exercising sensitivity buffer zeroing/overwrite!
+	simpCfg.Solve.MaxIters = 2
 	resCPU, err := cpu.RunSIMP(gridWide, []*bc.AssembledLoadCase{lcWide}, simpCfg)
 	if err != nil {
 		t.Fatalf("cpu.RunSIMP(wide): %v", err)
@@ -393,6 +395,12 @@ func TestGPUDualOverlappingRemoteConstraintsAndLargeCoordFilterParity(t *testing
 	resGPU, err := dev.RunSIMPGPU(gridWide, []*bc.AssembledLoadCase{lcWide}, simpCfg)
 	if err != nil {
 		t.Fatalf("gpu.RunSIMPGPU(wide): %v", err)
+	}
+	if dev.LiveVRAMBytes() > gpu.MaxStagingRingTotalBytes {
+		t.Fatalf("RunSIMPGPU left pooled SSBOs allocated on exit: live=%d > staging=%d", dev.LiveVRAMBytes(), gpu.MaxStagingRingTotalBytes)
+	}
+	if diff := relL2Error(resGPU.DesignRho, resCPU.DesignRho); diff > 1e-4 {
+		t.Fatalf("wide (>1024 voxel coord, MaxIters=2) DesignRho CPU/GPU diff=%e > 1e-4", diff)
 	}
 	if diff := relL2Error(resGPU.FilteredRho, resCPU.FilteredRho); diff > 1e-4 {
 		t.Fatalf("wide (>1024 voxel coord) FilteredRho CPU/GPU diff=%e > 1e-4", diff)

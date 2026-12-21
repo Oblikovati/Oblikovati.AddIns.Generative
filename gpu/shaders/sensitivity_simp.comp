@@ -3,7 +3,7 @@
 
 /* sensitivity_simp.comp (M2-F10 #10): GPU element compliance + self-weight adjoint
  * sensitivity kernel:
- *   dc_e += -dEdPhys_e * (u_e^T K0 u_e) + 2 * u_e^T (df_grav / d_rho_e) */
+ *   dc_e = -dEdPhys_e * (u_e^T K0 u_e) + 2 * u_e^T (df_grav / d_rho_e) */
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -57,5 +57,5 @@ void main() {
         ce += ue[i] * row;
     }
 
-    dc[eIdx] += -dEdPhys[eIdx] * ce + 2.0 * uDotDf;
+    dc[eIdx] = -dEdPhys[eIdx] * ce + 2.0 * uDotDf;
 }

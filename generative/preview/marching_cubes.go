@@ -88,12 +88,9 @@ type meshBuilder struct {
 func marchKuhnCubes(originMM [3]float64, pitchMM float64, nx, ny, nz int, nodal []float64, iso float64) Mesh {
 	nnx, nny := nx+1, ny+1
 	mb := &meshBuilder{edgeMap: make(map[edgeKey]int, nx*ny*4)}
-	for cz := range nz {
-		for cy := range ny {
-			for cx := range nx {
-				mb.processCell(originMM, pitchMM, nnx, nny, cx, cy, cz, nodal, iso)
-			}
-		}
+	for idx := range nx * ny * nz {
+		cx, cy, cz := idx%nx, (idx/nx)%ny, idx/(nx*ny)
+		mb.processCell(originMM, pitchMM, nnx, nny, cx, cy, cz, nodal, iso)
 	}
 	return Mesh{CoordsCM: mb.coordsCM, Indices: mb.indices}
 }

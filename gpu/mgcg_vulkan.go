@@ -239,6 +239,9 @@ func (d *Device) uploadSensitivityInputs(v *gpuCGVectors, u64 []float64, uPeak f
 	for i, val := range u64 {
 		uScaled[i] = float32(val / uPeak)
 	}
+	if err := d.ZeroBuffer(v.bufZ, len(dEdPhys32)*4); err != nil {
+		return err
+	}
 	if err := d.UploadFloat32(v.bufU, uScaled); err != nil {
 		return err
 	}

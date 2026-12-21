@@ -34,9 +34,7 @@ func (g *BrickGrid) collectBrickNodeKeys(bi, nx, ny int, nodeMap map[int]int32, 
 			g.Bricks[bi].ElemNodes[slot] = inactiveCorners
 			continue
 		}
-		vx := bc.BX*BrickEdge + slot%BrickEdge
-		vy := bc.BY*BrickEdge + (slot/BrickEdge)%BrickEdge
-		vz := bc.BZ*BrickEdge + slot/(BrickEdge*BrickEdge)
+		vx, vy, vz := globalVoxelCoord(bc, slot)
 		keys = appendHexCornerKeys(vx, vy, vz, nx, ny, nodeMap, keys)
 	}
 	return keys
@@ -81,9 +79,7 @@ func (g *BrickGrid) populateBrickFineElements(bi int, nodeMap map[int]int32, nx,
 		if !IsSolidElement(f) {
 			continue
 		}
-		vx := bc.BX*BrickEdge + slot%BrickEdge
-		vy := bc.BY*BrickEdge + (slot/BrickEdge)%BrickEdge
-		vz := bc.BZ*BrickEdge + slot/(BrickEdge*BrickEdge)
+		vx, vy, vz := globalVoxelCoord(bc, slot)
 		corners := resolveCornerIDs(vx, vy, vz, nx, ny, nodeMap)
 		g.Bricks[bi].ElemNodes[slot] = corners
 		fineElems = append(fineElems, corners)

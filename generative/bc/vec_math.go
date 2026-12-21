@@ -35,18 +35,23 @@ func gaussElim3(m [3][4]float64) [3]float64 {
 
 func forwardElim3(m [3][4]float64) [3][4]float64 {
 	for col := range 3 {
-		piv := col
-		for r := col + 1; r < 3; r++ {
-			if math.Abs(m[r][col]) > math.Abs(m[piv][col]) {
-				piv = r
-			}
-		}
+		piv := pivotRow3(m, col)
 		m[col], m[piv] = m[piv], m[col]
 		if math.Abs(m[col][col]) >= 1e-20 {
 			m = elimBelow3(m, col)
 		}
 	}
 	return m
+}
+
+func pivotRow3(m [3][4]float64, col int) int {
+	piv := col
+	for r := col + 1; r < 3; r++ {
+		if math.Abs(m[r][col]) > math.Abs(m[piv][col]) {
+			piv = r
+		}
+	}
+	return piv
 }
 
 func elimBelow3(m [3][4]float64, col int) [3][4]float64 {

@@ -213,7 +213,7 @@ func runMGCG(ops []*LevelOperator, rhs []float64, eScale float64, cfg SolveConfi
 	fine := ops[0]
 	nDOF := len(fine.Level.NodeCoords) * 3
 	if len(rhs) != nDOF {
-		return nil, SolveStats{}, fmt.Errorf("cpu: rhs length %d != active DOFs %d", len(rhs), nDOF)
+		return nil, SolveStats{}, fmt.Errorf("cpu: rhs length %d != active DOFs %d (expected equal)", len(rhs), nDOF)
 	}
 	r := make([]float64, nDOF)
 	for i, v := range rhs {

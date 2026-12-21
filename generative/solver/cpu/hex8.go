@@ -55,7 +55,7 @@ func IsotropicTensor(nu float64) (Tensor6, error) {
 //	cMat, err := cpu.OrthotropicTensor([3]float64{130000, 10000, 10000}, [3]float64{0.3, 0.3, 0.3}, [3]float64{5000, 3800, 5000})
 func OrthotropicTensor(eMPa, nu12_23_13, gMPa [3]float64) (Tensor6, error) {
 	if eMPa[0] <= 0 || eMPa[1] <= 0 || eMPa[2] <= 0 || gMPa[0] <= 0 || gMPa[1] <= 0 || gMPa[2] <= 0 {
-		return Tensor6{}, fmt.Errorf("cpu: orthotropic moduli must be positive (E=%v G=%v)", eMPa, gMPa)
+		return Tensor6{}, fmt.Errorf("cpu: non-positive orthotropic moduli E=%v G=%v (expected all > 0)", eMPa, gMPa)
 	}
 	s := [3][3]float64{
 		{1.0 / eMPa[0], -nu12_23_13[0] / eMPa[0], -nu12_23_13[2] / eMPa[0]},
@@ -103,12 +103,9 @@ func Hex8StiffnessFromTensor(c Tensor6, pitchMM float64) (Stiffness24, error) {
 	// Jacobian J = diag(h/2, h/2, h/2): dN/dx = (2/h) dN/dxi, det(J) = (h/2)^3.
 	// Thus (dN_a/dx_i)(dN_b/dx_j) det(J) = (2/h)^2 * (h/2)^3 = (h/2) * (dN_a/dxi)(dN_b/deta).
 	scale := 0.5 * pitchMM
-	for _, gz := range gp {
-		for _, gy := range gp {
-			for _, gx := range gp {
-				accumulateGaussPoint(&k, c, gx, gy, gz, scale)
-			}
-		}
+	for g := range 8 {
+		gx, gy, gz := gp[g&1], gp[(g>>1)&1], gp[(g>>2)&1]
+		accumulateGaussPoint(&k, c, gx, gy, gz, scale)
 	}
 	symmetrize24(&k)
 	return k, nil
@@ -116,25 +113,28 @@ func Hex8StiffnessFromTensor(c Tensor6, pitchMM float64) (Stiffness24, error) {
 
 func accumulateGaussPoint(k *Stiffness24, c Tensor6, xi, eta, zeta, scale float64) {
 	b := evalParentStrainMatrix(xi, eta, zeta)
+	cb := mulConstitutiveStrain(c, &b)
+	for ij := range 24 * 24 {
+		i, j := ij/24, ij%24
+		var s float64
+		for r := range 6 {
+			s += b[r][i] * cb[r][j]
+		}
+		k[ij] += scale * s
+	}
+}
+
+func mulConstitutiveStrain(c Tensor6, b *[6][24]float64) [6][24]float64 {
 	var cb [6][24]float64
-	for r := range 6 {
-		for j := range 24 {
-			var s float64
-			for m := range 6 {
-				s += c[r][m] * b[m][j]
-			}
-			cb[r][j] = s
+	for rj := range 6 * 24 {
+		r, j := rj/24, rj%24
+		var s float64
+		for m := range 6 {
+			s += c[r][m] * b[m][j]
 		}
+		cb[r][j] = s
 	}
-	for i := range 24 {
-		for j := range 24 {
-			var s float64
-			for r := range 6 {
-				s += b[r][i] * cb[r][j]
-			}
-			k[24*i+j] += scale * s
-		}
-	}
+	return cb
 }
 
 func evalParentStrainMatrix(xi, eta, zeta float64) [6][24]float64 {

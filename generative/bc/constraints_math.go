@@ -61,20 +61,25 @@ func matchFaceSamplesToGridNodes(grid *voxel.BrickGrid, samples []voxel.FaceSamp
 }
 
 func subdivideAndProjectTriangle(grid *voxel.BrickGrid, index spatialNodeLookup, s voxel.FaceSample, n int, accArea map[int32]float64, accNorm map[int32][3]float64) {
-	v0, v1, v2 := s.VertsMM[0], s.VertsMM[1], s.VertsMM[2]
 	subArea := s.AreaMM2 / float64(n*n)
 	invN := 1.0 / float64(n)
-	for i := range n {
-		for j := range n - i {
-			a := baryPoint(v0, v1, v2, float64(i)*invN, float64(j)*invN)
-			b := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j)*invN)
-			c := baryPoint(v0, v1, v2, float64(i)*invN, float64(j+1)*invN)
-			projectSubTriGauss(grid, index, a, b, c, subArea, s.Normal, accArea, accNorm)
-			if i+j+1 < n {
-				d := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j+1)*invN)
-				projectSubTriGauss(grid, index, b, d, c, subArea, s.Normal, accArea, accNorm)
-			}
+	for ij := range n * n {
+		i, j := ij/n, ij%n
+		if i+j < n {
+			projectSubTriCell(grid, index, s, i, j, n, invN, subArea, accArea, accNorm)
 		}
+	}
+}
+
+func projectSubTriCell(grid *voxel.BrickGrid, index spatialNodeLookup, s voxel.FaceSample, i, j, n int, invN, subArea float64, accArea map[int32]float64, accNorm map[int32][3]float64) {
+	v0, v1, v2 := s.VertsMM[0], s.VertsMM[1], s.VertsMM[2]
+	a := baryPoint(v0, v1, v2, float64(i)*invN, float64(j)*invN)
+	b := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j)*invN)
+	c := baryPoint(v0, v1, v2, float64(i)*invN, float64(j+1)*invN)
+	projectSubTriGauss(grid, index, a, b, c, subArea, s.Normal, accArea, accNorm)
+	if i+j+1 < n {
+		d := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j+1)*invN)
+		projectSubTriGauss(grid, index, b, d, c, subArea, s.Normal, accArea, accNorm)
 	}
 }
 
@@ -96,11 +101,12 @@ func projectSubTriGauss(grid *voxel.BrickGrid, index spatialNodeLookup, a, b, c 
 			l[0]*a[2] + l[1]*b[2] + l[2]*c[2],
 		}
 		qw := area * triQuadratureWeights[q]
-		if !distributeTrilinearToCell(grid, index, pt, qw, normal, accArea, accNorm) {
-			if nid := index.nearestWithin(grid, pt, tol); nid >= 0 {
-				accArea[nid] += qw
-				accNorm[nid] = voxel.Add3(accNorm[nid], voxel.Scale3(normal, qw))
-			}
+		if distributeTrilinearToCell(grid, index, pt, qw, normal, accArea, accNorm) {
+			continue
+		}
+		if nid := index.nearestWithin(grid, pt, tol); nid >= 0 {
+			accArea[nid] += qw
+			accNorm[nid] = voxel.Add3(accNorm[nid], voxel.Scale3(normal, qw))
 		}
 	}
 }
@@ -217,11 +223,12 @@ func resolveTargetNormals(grid *voxel.BrickGrid, bodyID, faceKey string, targets
 		return out
 	}
 	evaluated, err := eval.ClosestNormals(bodyID, faceKey, pts)
-	if err == nil && len(evaluated) == len(targets) {
-		for i, n := range evaluated {
-			if voxel.Norm3(n) > 0.5 {
-				out[i] = n
-			}
+	if err != nil || len(evaluated) != len(targets) {
+		return out
+	}
+	for i, n := range evaluated {
+		if voxel.Norm3(n) > 0.5 {
+			out[i] = n
 		}
 	}
 	return out
