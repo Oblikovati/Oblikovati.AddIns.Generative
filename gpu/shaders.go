@@ -53,3 +53,6 @@ var eikonalSweepSpv []byte
 
 //go:embed shaders/levelset_hj.comp.spv
 var levelsetHJSpv []byte
+
+//go:embed shaders/mfg_additive.comp.spv
+var mfgAdditiveSpv []byte

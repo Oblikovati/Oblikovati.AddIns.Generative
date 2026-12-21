@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* mfg_additive.comp (M3-F14 #14): layer sweep of the self-supporting overhang filter.
+ * mode 0 prints layer k from the printed layer k-1: out = softmin(in, softmax of the disc).
+ * mode 1 is the exact adjoint for layer k: it gathers from layer k+1, which is complete.
+ * One dispatch handles one layer; the barrier between dispatches orders the sweep. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ClassBuf { uint cellClass[]; }; /* 0 empty, 1 Preserve, 2 design */
+layout(std430, set = 0, binding = 1) readonly buffer InBuf    { float inF[]; };      /* candidate density or dJ/d(out) */
+layout(std430, set = 0, binding = 2) buffer PrintedBuf        { float printed[]; };
+layout(std430, set = 0, binding = 3) buffer TapeBuf           { vec4 tape[]; };      /* d out/d support, peak, sum, value */
+layout(std430, set = 0, binding = 4) buffer SlopeBuf          { float dIn[]; };      /* d out/d in */
+layout(std430, set = 0, binding = 5) buffer AdjointBuf        { float adjoint[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer GradBuf { float gradIn[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 dims;
+    int mode;
+    int axis;
+    int dirSign;
+    int layer;
+    int radius;   /* disc between this layer and the layer that it reads */
+    float ratio;  /* P/Q of the corrected p-norm for this radius */
+} pc;
+
+const float P = 40.0;
+const float WIDTH = 1e-3;
+
+int planeU() { return (pc.axis + 1) % 3; }
+int planeV() { return (pc.axis + 2) % 3; }
+
+int cellAt(int k, int u, int v) {
+    ivec3 c;
+    c[pc.axis] = pc.dirSign < 0 ? pc.dims[pc.axis] - 1 - k : k;
+    c[planeU()] = u;
+    c[planeV()] = v;
+    return (c.z * pc.dims.y + c.y) * pc.dims.x + c.x;
+}
+
+/* index of the disc cell, or -1 outside the disc or the lattice */
+int discCell(int k, int u, int v, int du, int dv) {
+    int a = u + du, b = v + dv;
+    if (du * du + dv * dv > pc.radius * pc.radius) return -1;
+    if (a < 0 || b < 0 || a >= pc.dims[planeU()] || b >= pc.dims[planeV()]) return -1;
+    return cellAt(k, a, b);
+}
+
+vec4 supportOf(int k, int u, int v) {
+    float peak = 0.0, sum = 0.0;
+    for (int dv = -pc.radius; dv <= pc.radius; dv++)
+        for (int du = -pc.radius; du <= pc.radius; du++) {
+            int j = discCell(k, u, v, du, dv);
+            if (j >= 0) peak = max(peak, printed[j]);
+        }
+    if (peak <= 0.0) return vec4(0.0);
+    for (int dv = -pc.radius; dv <= pc.radius; dv++)
+        for (int du = -pc.radius; du <= pc.radius; du++) {
+            int j = discCell(k, u, v, du, dv);
+            if (j >= 0 && printed[j] > 0.0) sum += pow(printed[j] / peak, P);
+        }
+    return vec4(0.0, peak, sum, pow(peak, pc.ratio) * pow(sum, pc.ratio / P));
+}
+
+void printCell(int c, int u, int v) {
+    printed[c] = cellClass[c] == 1u ? 1.0 : 0.0;
+    dIn[c] = 0.0;
+    tape[c] = vec4(0.0);
+    if (cellClass[c] != 2u) return;
+    if (pc.layer == 0) { printed[c] = inF[c]; dIn[c] = 1.0; return; }
+    vec4 s = supportOf(pc.layer - 1, u, v);
+    float d = inF[c] - s.w, root = sqrt(d * d + WIDTH * WIDTH);
+    printed[c] = 0.5 * (inF[c] + s.w - root + WIDTH);
+    dIn[c] = 0.5 * (1.0 - d / root);
+    s.x = 0.5 * (1.0 + d / root);
+    tape[c] = s;
+}
+
+void gatherAdjoint(int c, int u, int v) {
+    float sum = inF[c];
+    if (pc.layer + 1 < pc.dims[pc.axis] && printed[c] > 0.0) {
+        for (int dv = -pc.radius; dv <= pc.radius; dv++)
+            for (int du = -pc.radius; du <= pc.radius; du++) {
+                int j = discCell(pc.layer + 1, u, v, du, dv);
+                if (j < 0 || tape[j].y <= 0.0) continue;
+                vec4 s = tape[j];
+                sum += adjoint[j] * s.x * pc.ratio * s.w * pow(printed[c] / s.y, P - 1.0) / (s.y * s.z);
+            }
+    }
+    adjoint[c] = sum;
+    gradIn[c] = sum * dIn[c];
+}
+
+void main() {
+    int n = int(gl_GlobalInvocationID.x), nu = pc.dims[planeU()];
+    if (n >= nu * pc.dims[planeV()]) return;
+    int u = n % nu, v = n / nu, c = cellAt(pc.layer, u, v);
+    if (pc.mode == 0) printCell(c, u, v);
+    else gatherAdjoint(c, u, v);
+}
