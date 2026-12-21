@@ -424,7 +424,7 @@ func makeSensitivityOp(pipe PipelineHandle, bufK0, bufElems, bufU, bufDEdPhys, b
 	}
 }
 
-func maxAbsSliceVal(s []float64, fallback float64) float64 {
+func maxAbsSliceVal(s []float64) float64 {
 	m := 0.0
 	for _, v := range s {
 		if a := math.Abs(v); a > m {
@@ -432,7 +432,7 @@ func maxAbsSliceVal(s []float64, fallback float64) float64 {
 		}
 	}
 	if m <= 1e-30 {
-		return fallback
+		return 1.0
 	}
 	return m
 }

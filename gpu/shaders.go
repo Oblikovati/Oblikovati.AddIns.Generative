@@ -38,3 +38,9 @@ var heavisideSpv []byte
 
 //go:embed shaders/remote_couple.comp.spv
 var remoteCoupleSpv []byte
+
+//go:embed shaders/stress_pnorm.comp.spv
+var stressPNormSpv []byte
+
+//go:embed shaders/stress_adjoint.comp.spv
+var stressAdjointSpv []byte

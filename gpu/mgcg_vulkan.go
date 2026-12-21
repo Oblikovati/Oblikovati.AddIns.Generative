@@ -216,7 +216,7 @@ func (d *Device) finalizeMGCGResult(pipes solverPipelines, fine *gpuLevelBuffers
 }
 
 func (d *Device) evalReusedSensitivity(pipes solverPipelines, fine *gpuLevelBuffers, v *gpuCGVectors, u64 []float64, sens sensEvalArgs) ([]float32, error) {
-	uPeak := maxAbsSliceVal(u64, 1.0)
+	uPeak := maxAbsSliceVal(u64)
 	if err := d.uploadSensitivityInputs(v, u64, uPeak, sens.dEdPhys32); err != nil {
 		return nil, err
 	}

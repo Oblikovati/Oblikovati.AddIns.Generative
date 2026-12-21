@@ -73,6 +73,7 @@ type Device struct {
 	voxPipe      PipelineHandle
 	hasVoxPipe   bool
 	pipes        solverPipelines
+	named        map[string]PipelineHandle // lazily compiled by cachedPipeline, guarded by pipeMu
 }
 
 // NewDevice initializes an isolated Vulkan 1.3 compute device ranked by

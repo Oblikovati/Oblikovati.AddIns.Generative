@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* stress_adjoint.comp (M3-F11 #11): Race-free p-norm von Mises stress adjoint
+ * RHS gather and total physical-density sensitivity evaluation:
+ *   mode == 0 (per-node):    outVec[3*nid..+2] = P_nid * (-d(sigma_PN)/du_nid)
+ *   mode == 1 (per-element): outVec[e] = d(sigma_PN)/d(rho_tilde_e)
+ *                            = partial_dRho + dEdPhys[e]*(lam_e^T K0 u_e) - lam_e^T df_grav */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer MatBuf        { float matData[]; }; /* mode 0: S0[144]; mode 1: K0[576] */
+layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf  { int elemNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer AuxIntBuf     { int nodeInc[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjOrDEBuf   { uint auxWords[]; }; /* mode 0: projWords; mode 1: floatBits dEdPhys */
+layout(std430, set = 0, binding = 4) readonly buffer RhoPhysBuf    { float rhoPhys[]; };
+layout(std430, set = 0, binding = 5) readonly buffer DispBuf       { float uVec[]; };
+layout(std430, set = 0, binding = 6) readonly buffer ElemStressBuf { float elemStress[]; };
+layout(std430, set = 0, binding = 7) readonly buffer LambdaBuf     { float lamVec[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer OutBuf       { float outVec[]; };
+
+layout(push_constant) uniform Push {
+    uint count;    /* mode 0: numNodes; mode 1: numElems */
+    uint mode;
+    uint numElems;
+    float pNorm;
+    float pExp;
+    float epsMPa;
+    float dfGravX;
+    float dfGravY;
+    float dfGravZ;
+} pc;
+
+shared float sMat[576];
+
+vec3 applyProj(uint nid, vec3 v) {
+    int off = int(auxWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
+    return vec3(
+        uintBitsToFloat(auxWords[b + 0u]) * v.x + uintBitsToFloat(auxWords[b + 1u]) * v.y + uintBitsToFloat(auxWords[b + 2u]) * v.z,
+        uintBitsToFloat(auxWords[b + 3u]) * v.x + uintBitsToFloat(auxWords[b + 4u]) * v.y + uintBitsToFloat(auxWords[b + 5u]) * v.z,
+        uintBitsToFloat(auxWords[b + 6u]) * v.x + uintBitsToFloat(auxWords[b + 7u]) * v.y + uintBitsToFloat(auxWords[b + 8u]) * v.z
+    );
+}
+
+vec3 elemCornerStressAdjoint(uint eIdx, uint corner, float invN) {
+    if (pc.pNorm <= 1e-30) return vec3(0.0);
+    float ue[24];
+    uint eb = 8u * eIdx;
+    for (uint c = 0u; c < 8u; c++) {
+        uint nb = 3u * uint(elemNodes[eb + c]);
+        ue[3u * c + 0u] = uVec[nb + 0u];
+        ue[3u * c + 1u] = uVec[nb + 1u];
+        ue[3u * c + 2u] = uVec[nb + 2u];
+    }
+    float sig[6];
+    for (uint r = 0u; r < 6u; r++) {
+        float acc = 0.0;
+        uint ro = 24u * r;
+        for (uint j = 0u; j < 24u; j++) {
+            acc += sMat[ro + j] * ue[j];
+        }
+        sig[r] = acc;
+    }
+    float vSig[6];
+    vSig[0] = sig[0] - 0.5 * sig[1] - 0.5 * sig[2];
+    vSig[1] = -0.5 * sig[0] + sig[1] - 0.5 * sig[2];
+    vSig[2] = -0.5 * sig[0] - 0.5 * sig[1] + sig[2];
+    vSig[3] = 3.0 * sig[3];
+    vSig[4] = 3.0 * sig[4];
+    vSig[5] = 3.0 * sig[5];
+
+    float vmSq = 0.0;
+    for (uint r = 0u; r < 6u; r++) {
+        vmSq += sig[r] * vSig[r];
+    }
+    float vm = sqrt(max(vmSq, 0.0) + pc.epsMPa * pc.epsMPa);
+    float rt = max(rhoPhys[eIdx], 1e-9);
+    float we = invN * pow(max(elemStress[eIdx] / pc.pNorm, 0.0), pc.pExp - 1.0);
+    float scale = -we * sqrt(rt) / max(vm, 1e-30);
+
+    vec3 outF = vec3(0.0);
+    uint cBase = 3u * corner;
+    for (uint r = 0u; r < 6u; r++) {
+        uint ro = 24u * r + cBase;
+        outF.x += sMat[ro + 0u] * vSig[r];
+        outF.y += sMat[ro + 1u] * vSig[r];
+        outF.z += sMat[ro + 2u] * vSig[r];
+    }
+    return scale * outF;
+}
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    uint matWords = (pc.mode == 0u) ? 144u : 576u;
+    for (uint k = lid; k < matWords; k += 64u) {
+        sMat[k] = matData[k];
+    }
+    barrier();
+
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= pc.count) return;
+    float invN = 1.0 / float(max(pc.numElems, 1u));
+
+    if (pc.mode == 0u) {
+        vec3 acc = vec3(0.0);
+        uint base = 8u * gid;
+        for (uint s = 0u; s < 8u; s++) {
+            int packed = nodeInc[base + s];
+            if (packed < 0) break;
+            acc += elemCornerStressAdjoint(uint(packed >> 3), uint(packed & 7), invN);
+        }
+        vec3 pAcc = applyProj(gid, acc);
+        outVec[3u * gid + 0u] = pAcc.x;
+        outVec[3u * gid + 1u] = pAcc.y;
+        outVec[3u * gid + 2u] = pAcc.z;
+        return;
+    }
+
+    uint eIdx = gid;
+    float rt = max(rhoPhys[eIdx], 1e-9);
+    float hat = elemStress[eIdx];
+    float vm = hat / sqrt(rt);
+    float partial = 0.0;
+    if (pc.pNorm > 1e-30) {
+        float we = invN * pow(max(hat / pc.pNorm, 0.0), pc.pExp - 1.0);
+        partial = 0.5 * we * vm / sqrt(rt);
+    }
+
+    float ue[24];
+    float le[24];
+    float lamDotDf = 0.0;
+    uint eb = 8u * eIdx;
+    for (uint c = 0u; c < 8u; c++) {
+        uint nb = 3u * uint(elemNodes[eb + c]);
+        ue[3u * c + 0u] = uVec[nb + 0u];
+        ue[3u * c + 1u] = uVec[nb + 1u];
+        ue[3u * c + 2u] = uVec[nb + 2u];
+        float lx = lamVec[nb + 0u];
+        float ly = lamVec[nb + 1u];
+        float lz = lamVec[nb + 2u];
+        le[3u * c + 0u] = lx;
+        le[3u * c + 1u] = ly;
+        le[3u * c + 2u] = lz;
+        lamDotDf += 0.125 * (lx * pc.dfGravX + ly * pc.dfGravY + lz * pc.dfGravZ);
+    }
+
+    float bilin = 0.0;
+    for (uint i = 0u; i < 24u; i++) {
+        float row = 0.0;
+        uint ro = 24u * i;
+        for (uint j = 0u; j < 24u; j++) {
+            row += sMat[ro + j] * ue[j];
+        }
+        bilin += le[i] * row;
+    }
+    float dEdPhysVal = uintBitsToFloat(auxWords[eIdx]);
+    outVec[eIdx] = partial + dEdPhysVal * bilin - lamDotDf;
+}
