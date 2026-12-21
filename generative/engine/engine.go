@@ -47,6 +47,7 @@ type Engine struct {
 	inEnv            bool
 	inspectorVisible bool
 	monitorVisible   bool
+	previewActive    bool
 	draft            prepDraft
 	eventCh          chan []byte
 	doneCh           chan struct{}

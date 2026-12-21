@@ -28,7 +28,7 @@ func DefaultSolveConfig() SolveConfig {
 		MaxIters:    400,
 		MGLevels:    2,
 		SmoothIters: 2,
-		Omega:       0.60,
+		Omega:       0.48,
 	}
 }
 
@@ -39,18 +39,39 @@ type SolveStats struct {
 	Compliance  float64
 }
 
-type levelOperator struct {
-	level      voxel.MGLevel
-	k0         Stiffness24
-	moduliMPa  []float64
-	projectors []bc.Mat3
-	invDiag    []float64
+// LevelOperator holds the matrix-free projected H8 stiffness operator, inverse
+// diagonal smoother, and optional direct Cholesky coarse solver for one MG level (#9, #10).
+type LevelOperator struct {
+	Level      voxel.MGLevel
+	K0         Stiffness24
+	ModuliMPa  []float64
+	Projectors []bc.Mat3
+	InvDiag    []float64
 	cholesky   *denseCholesky
 }
 
 type denseCholesky struct {
 	n    int
+	bw   int
+	ld   int
 	lMat []float64
+}
+
+// HasDirectCoarseSolve reports whether LevelOperator owns a factorized Cholesky coarse solver.
+//
+//	ok := op.HasDirectCoarseSolve()
+func (op *LevelOperator) HasDirectCoarseSolve() bool {
+	return op != nil && op.cholesky != nil
+}
+
+// SolveDirectCoarse solves A * x = rhs using the factorized float64 Cholesky coarse solver (#10).
+//
+//	op.SolveDirectCoarse(rhs, x)
+func (op *LevelOperator) SolveDirectCoarse(rhs, x []float64) {
+	if op != nil && op.cholesky != nil {
+		op.cholesky.solve(rhs, x)
+		op.applyProjectionsInPlace(x)
+	}
 }
 
 // BuildHierarchyOperators constructs matrix-free projected stiffness operators across
@@ -58,60 +79,58 @@ type denseCholesky struct {
 // direct Cholesky decomposition in float64 (#9, #10).
 //
 //	ops, err := cpu.BuildHierarchyOperators(grid, k0Base, elemModuliMPa, cset, 4)
-func BuildHierarchyOperators(grid *voxel.BrickGrid, k0Fine Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, levels int) ([]*levelOperator, error) {
+func BuildHierarchyOperators(grid *voxel.BrickGrid, k0Fine Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, levels int) ([]*LevelOperator, error) {
 	if grid == nil || cset == nil {
 		return nil, fmt.Errorf("cpu: BuildHierarchyOperators got nil grid or constraints")
 	}
 	levels = min(max(levels, 1), voxel.MultigridLevels)
-	ops := make([]*levelOperator, levels)
+	ops := make([]*LevelOperator, levels)
 	ops[0] = newFineLevelOperator(grid.Levels[0], k0Fine, elemModuliMPa, cset.Projectors)
 	for l := 1; l < levels; l++ {
 		ops[l] = restrictCoarseOperator(grid.Levels[l], ops[l-1])
 	}
 	coarsest := ops[levels-1]
-	// Factorize direct Cholesky on the coarse grid when small enough (<= 2400 DOFs).
-	if len(coarsest.level.NodeCoords)*3 <= 2400 {
+	// Factorize direct banded Cholesky on the 8h coarse grid when non-trivial (>150 DOFs, <= 36000 DOFs).
+	cDOFs := len(coarsest.Level.NodeCoords) * 3
+	if cDOFs > 150 && cDOFs <= 36000 {
 		coarsest.cholesky = buildCoarseCholesky(coarsest)
 	}
 	return ops, nil
 }
 
-func newFineLevelOperator(lvl voxel.MGLevel, k0 Stiffness24, moduli []float64, projs []bc.Mat3) *levelOperator {
-	op := &levelOperator{level: lvl, k0: k0, moduliMPa: moduli, projectors: projs}
-	op.invDiag = computeProjectedInvDiag(op)
+func newFineLevelOperator(lvl voxel.MGLevel, k0 Stiffness24, moduli []float64, projs []bc.Mat3) *LevelOperator {
+	op := &LevelOperator{Level: lvl, K0: k0, ModuliMPa: moduli, Projectors: projs}
+	op.InvDiag = computeProjectedInvDiag(op)
 	return op
 }
 
-func restrictCoarseOperator(coarseLvl voxel.MGLevel, fine *levelOperator) *levelOperator {
+func restrictCoarseOperator(coarseLvl voxel.MGLevel, fine *LevelOperator) *LevelOperator {
 	var kCoarse Stiffness24
 	for i := range kCoarse {
-		kCoarse[i] = fine.k0[i] * 2.0 // K_coarse(2h) = 2 * K_fine(h)
+		kCoarse[i] = fine.K0[i] * 2.0 // K_coarse(2h) = 2 * K_fine(h)
 	}
 	cModuli := make([]float64, len(coarseLvl.ElemNodes))
 	for ce, fineList := range coarseLvl.ElemFineSource {
 		var sum float64
 		for _, fe := range fineList {
-			sum += fine.moduliMPa[fe]
+			sum += fine.ModuliMPa[fe]
 		}
-		// Coarse cell volume is 8 fine cells; missing void sub-cells contribute 0 stiffness.
 		cModuli[ce] = sum / 8.0
 	}
 	cProjs := restrictNodeProjectors(coarseLvl, fine)
-	op := &levelOperator{level: coarseLvl, k0: kCoarse, moduliMPa: cModuli, projectors: cProjs}
-	op.invDiag = computeProjectedInvDiag(op)
+	op := &LevelOperator{Level: coarseLvl, K0: kCoarse, ModuliMPa: cModuli, Projectors: cProjs}
+	op.InvDiag = computeProjectedInvDiag(op)
 	return op
 }
 
-func restrictNodeProjectors(coarseLvl voxel.MGLevel, fine *levelOperator) []bc.Mat3 {
+func restrictNodeProjectors(coarseLvl voxel.MGLevel, fine *LevelOperator) []bc.Mat3 {
 	nCoarse := len(coarseLvl.NodeCoords)
 	cProjs := make([]bc.Mat3, nCoarse)
 	for i := range cProjs {
 		cProjs[i] = bc.IdentityMat3
 	}
-	// Restrict Dirichlet support subspaces cleanly: any coarse node touched by a
-	// strongly supported fine node (weight >= 0.49) inherits its orthogonal projector.
 	for fn, cids := range coarseLvl.FineToCoarse {
-		fp := fine.projectors[fn]
+		fp := fine.Projectors[fn]
 		if fp == bc.IdentityMat3 {
 			continue
 		}
@@ -162,9 +181,9 @@ type cgState struct {
 	rz             float64
 }
 
-func runMGCG(ops []*levelOperator, rhs []float64, cfg SolveConfig) ([]float64, SolveStats, error) {
+func runMGCG(ops []*LevelOperator, rhs []float64, cfg SolveConfig) ([]float64, SolveStats, error) {
 	fine := ops[0]
-	nDOF := len(fine.level.NodeCoords) * 3
+	nDOF := len(fine.Level.NodeCoords) * 3
 	if len(rhs) != nDOF {
 		return nil, SolveStats{}, fmt.Errorf("cpu: rhs length %d != active DOFs %d", len(rhs), nDOF)
 	}
@@ -180,7 +199,7 @@ func runMGCG(ops []*levelOperator, rhs []float64, cfg SolveConfig) ([]float64, S
 	return cgLoop(ops, st, rhs, bNorm, cfg)
 }
 
-func cgLoop(ops []*levelOperator, st *cgState, rhs []float64, bNorm float64, cfg SolveConfig) ([]float64, SolveStats, error) {
+func cgLoop(ops []*LevelOperator, st *cgState, rhs []float64, bNorm float64, cfg SolveConfig) ([]float64, SolveStats, error) {
 	tol, maxIt, rel := max(cfg.Tol, 1e-12), max(cfg.MaxIters, 1), 1.0
 	for it := 1; it <= maxIt; it++ {
 		var ok bool
@@ -194,23 +213,31 @@ func cgLoop(ops []*levelOperator, st *cgState, rhs []float64, bNorm float64, cfg
 	return st.u, SolveStats{Iterations: maxIt, RelResidual: rel, Compliance: dotF64(rhs, st.u)}, nil
 }
 
-func cgStep(ops []*levelOperator, st *cgState, bNorm, tol float64, cfg SolveConfig) (float64, bool) {
+func cgStep(ops []*LevelOperator, st *cgState, bNorm, tol float64, cfg SolveConfig) (float64, bool) {
 	ops[0].matVec(st.p, st.ap)
 	pAp := dotF64(st.p, st.ap)
-	if math.Abs(pAp) <= 1e-35 {
+	if pAp <= 1e-35 || math.IsNaN(pAp) {
 		return math.Sqrt(dotF64(st.r, st.r)) / bNorm, false
 	}
 	alpha := st.rz / pAp
 	axpyF64(alpha, st.p, st.u)
 	axpyF64(-alpha, st.ap, st.r)
 	rel := math.Sqrt(dotF64(st.r, st.r)) / bNorm
-	if rel <= tol {
-		return rel, true
+	if rel > tol {
+		updateSearchDirection(ops, st, cfg)
 	}
+	return rel, true
+}
+
+func updateSearchDirection(ops []*LevelOperator, st *cgState, cfg SolveConfig) {
 	clearSlice(st.z)
 	applyPreconditioner(ops, 0, st.r, st.z, cfg)
 	rzNew := dotF64(st.r, st.z)
+	if rzNew <= 0 {
+		copy(st.p, st.r)
+		st.rz = dotF64(st.r, st.r)
+		return
+	}
 	xpayF64(st.z, rzNew/math.Max(st.rz, 1e-35), st.p)
 	st.rz = rzNew
-	return rel, true
 }

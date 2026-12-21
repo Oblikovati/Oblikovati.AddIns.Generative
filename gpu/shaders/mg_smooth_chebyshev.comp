@@ -1,0 +1,63 @@
+#version 450
+
+/* mg_smooth_chebyshev.comp (M2-F10 #10): Race-free damped Jacobi / Chebyshev
+ * diagonal-preconditioned smoother & residual kernel:
+ *   mode == 0: x_i <- P_i (x_i + omega * invDiag_i * (rhs_i - Ax_i))
+ *   mode == 1: out_i <- rhs_i - Ax_i  (fine residual computation)
+ *   mode == 2: out_i <- P_i (invDiag_i * rhs_i) (1-level Jacobi preconditioner) */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RhsBuf     { float rhs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer AxBuf      { float ax[]; };
+layout(std430, set = 0, binding = 2) readonly buffer InvDiagBuf { float invDiag[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjBuf    { float proj[]; };
+layout(std430, set = 0, binding = 4) buffer OutVecBuf           { float outVec[]; };
+
+layout(push_constant) uniform Push {
+    uint numNodes;
+    uint mode;
+    float omega;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    uint b = 9u * nid;
+    return vec3(
+        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
+        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
+        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+    );
+}
+
+void main() {
+    uint nid = gl_GlobalInvocationID.x;
+    if (nid >= pc.numNodes) return;
+
+    uint b = 3u * nid;
+    vec3 rv = vec3(rhs[b], rhs[b + 1u], rhs[b + 2u]);
+
+    if (pc.mode == 1u) {
+        vec3 av = vec3(ax[b], ax[b + 1u], ax[b + 2u]);
+        vec3 res = rv - av;
+        outVec[b + 0u] = res.x;
+        outVec[b + 1u] = res.y;
+        outVec[b + 2u] = res.z;
+        return;
+    }
+
+    vec3 invD = vec3(invDiag[b], invDiag[b + 1u], invDiag[b + 2u]);
+    if (pc.mode == 2u) {
+        vec3 z = applyProj(nid, invD * rv);
+        outVec[b + 0u] = z.x;
+        outVec[b + 1u] = z.y;
+        outVec[b + 2u] = z.z;
+        return;
+    }
+
+    vec3 xv = vec3(outVec[b], outVec[b + 1u], outVec[b + 2u]);
+    vec3 av = vec3(ax[b], ax[b + 1u], ax[b + 2u]);
+    vec3 upd = applyProj(nid, xv + pc.omega * invD * (rv - av));
+    outVec[b + 0u] = upd.x;
+    outVec[b + 1u] = upd.y;
+    outVec[b + 2u] = upd.z;
+}

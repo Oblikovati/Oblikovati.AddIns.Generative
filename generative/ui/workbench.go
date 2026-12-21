@@ -37,6 +37,7 @@ const (
 	CmdAddLoad        = "generative.addLoad"
 	CmdCriteria       = "generative.criteria"
 	CmdRunPreCheck    = "generative.runPreCheck"
+	CmdPreviewer      = "generative.previewer"
 	CmdExplore        = "generative.explore"
 	CmdFinish         = "generative.finish"
 )
@@ -61,6 +62,7 @@ var ribbonCommands = []commandDef{
 	{CmdAddLoad, "Structural Loads", "Conditions", "Apply Force, Pressure, Moment, Bearing, or Gravity loads", glyphConditions, types.LargeIconButton},
 	{CmdCriteria, "Criteria", "Criteria", "Edit objectives, limits, and materials", glyphCriteria, types.LargeIconButton},
 	{CmdRunPreCheck, "Pre-Check", "Generate", "Validate study readiness", glyphPreCheck, types.LargeIconButton},
+	{CmdPreviewer, "Previewer", "Generate", "Run fast 64^3 15-step live 3D topology preview", glyphPreviewer, types.LargeIconButton},
 	{CmdExplore, "Explore", "Explore", "Inspect generated outcomes", glyphExplore, types.LargeIconButton},
 	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", glyphFinish, types.LargeIconButton},
 }

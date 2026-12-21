@@ -8,8 +8,8 @@ import (
 	"oblikovati.org/generative/generative/bc"
 )
 
-func (op *levelOperator) applyProjectionsInPlace(v []float64) {
-	for nid, p := range op.projectors {
+func (op *LevelOperator) applyProjectionsInPlace(v []float64) {
+	for nid, p := range op.Projectors {
 		if p == bc.IdentityMat3 {
 			continue
 		}
@@ -21,8 +21,14 @@ func (op *levelOperator) applyProjectionsInPlace(v []float64) {
 	}
 }
 
-// matVec computes dst = (P K(E) P + (I - P)) src matrix-free over all active H8 elements.
-func (op *levelOperator) matVec(src, dst []float64) {
+// ApplyProjections multiplies P_i * v_i in-place across all nodes on LevelOperator.
+//
+//	op.ApplyProjections(vec)
+func (op *LevelOperator) ApplyProjections(v []float64) {
+	op.applyProjectionsInPlace(v)
+}
+
+func (op *LevelOperator) matVec(src, dst []float64) {
 	clearSlice(dst)
 	px := append([]float64(nil), src...)
 	op.applyProjectionsInPlace(px)
@@ -31,10 +37,10 @@ func (op *levelOperator) matVec(src, dst []float64) {
 	addNullspaceComplement(src, px, dst)
 }
 
-func (op *levelOperator) scatterElementStiffness(px, dst []float64) {
+func (op *LevelOperator) scatterElementStiffness(px, dst []float64) {
 	var ue, ke [24]float64
-	for eIdx, corners := range op.level.ElemNodes {
-		eMod := op.moduliMPa[eIdx]
+	for eIdx, corners := range op.Level.ElemNodes {
+		eMod := op.ModuliMPa[eIdx]
 		if eMod <= 0 {
 			continue
 		}
@@ -42,7 +48,7 @@ func (op *levelOperator) scatterElementStiffness(px, dst []float64) {
 			b := 3 * int(nid)
 			ue[3*c], ue[3*c+1], ue[3*c+2] = px[b], px[b+1], px[b+2]
 		}
-		mulK0(&op.k0, &ue, &ke, eMod)
+		mulK0(&op.K0, &ue, &ke, eMod)
 		for c, nid := range corners {
 			b := 3 * int(nid)
 			dst[b], dst[b+1], dst[b+2] = dst[b]+ke[3*c], dst[b+1]+ke[3*c+1], dst[b+2]+ke[3*c+2]
@@ -67,11 +73,11 @@ func addNullspaceComplement(src, projSrc, dst []float64) {
 	}
 }
 
-func computeProjectedInvDiag(op *levelOperator) []float64 {
+func computeProjectedInvDiag(op *LevelOperator) []float64 {
 	raw := accumulateRawNodeBlocks(op)
 	inv := make([]float64, len(raw)*3)
 	for nid, block := range raw {
-		blk := project3x3Block(op.projectors[nid], block)
+		blk := project3x3Block(op.Projectors[nid], block)
 		for d := range 3 {
 			if blk[3*d+d] > 1e-18 {
 				inv[3*nid+d] = 1.0 / blk[3*d+d]
@@ -83,15 +89,15 @@ func computeProjectedInvDiag(op *levelOperator) []float64 {
 	return inv
 }
 
-func accumulateRawNodeBlocks(op *levelOperator) [][9]float64 {
-	raw := make([][9]float64, len(op.level.NodeCoords))
-	for eIdx, corners := range op.level.ElemNodes {
-		eMod := op.moduliMPa[eIdx]
+func accumulateRawNodeBlocks(op *LevelOperator) [][9]float64 {
+	raw := make([][9]float64, len(op.Level.NodeCoords))
+	for eIdx, corners := range op.Level.ElemNodes {
+		eMod := op.ModuliMPa[eIdx]
 		for c, nid := range corners {
 			b := 3 * c
 			for r := range 3 {
 				for col := range 3 {
-					raw[nid][3*r+col] += eMod * op.k0[24*(b+r)+(b+col)]
+					raw[nid][3*r+col] += eMod * op.K0[24*(b+r)+(b+col)]
 				}
 			}
 		}
@@ -107,11 +113,11 @@ func project3x3Block(p bc.Mat3, k [9]float64) [9]float64 {
 	return [9]float64(pkp)
 }
 
-func applyPreconditioner(ops []*levelOperator, lvl int, r, z []float64, cfg SolveConfig) {
+func applyPreconditioner(ops []*LevelOperator, lvl int, r, z []float64, cfg SolveConfig) {
 	op := ops[lvl]
 	if len(ops) == 1 {
 		for i, val := range r {
-			z[i] = op.invDiag[i] * val
+			z[i] = op.InvDiag[i] * val
 		}
 		op.applyProjectionsInPlace(z)
 		return
@@ -119,7 +125,7 @@ func applyPreconditioner(ops []*levelOperator, lvl int, r, z []float64, cfg Solv
 	vCycle(ops, lvl, r, z, cfg)
 }
 
-func vCycle(ops []*levelOperator, lvl int, rhs, x []float64, cfg SolveConfig) {
+func vCycle(ops []*LevelOperator, lvl int, rhs, x []float64, cfg SolveConfig) {
 	op := ops[lvl]
 	if lvl == len(ops)-1 {
 		solveCoarsest(op, rhs, x, cfg)
@@ -127,18 +133,18 @@ func vCycle(ops []*levelOperator, lvl int, rhs, x []float64, cfg SolveConfig) {
 	}
 	omega := cfg.Omega
 	if omega <= 0 {
-		omega = 0.60
+		omega = 0.48
 	}
 	steps := max(cfg.SmoothIters, 2)
-	dampedJacobiSmooth(op, rhs, x, omega, steps)
+	chebyshevSmooth(op, rhs, x, omega, steps)
 	resCoarse := restrictResidual(ops[lvl+1], computeResidual(op, rhs, x))
 	errCoarse := make([]float64, len(resCoarse))
 	vCycle(ops, lvl+1, resCoarse, errCoarse, cfg)
 	prolongateAndAdd(ops[lvl+1], op, errCoarse, x)
-	dampedJacobiSmooth(op, rhs, x, omega, steps)
+	chebyshevSmooth(op, rhs, x, omega, steps)
 }
 
-func computeResidual(op *levelOperator, rhs, x []float64) []float64 {
+func computeResidual(op *LevelOperator, rhs, x []float64) []float64 {
 	ax := make([]float64, len(rhs))
 	op.matVec(x, ax)
 	res := make([]float64, len(rhs))
@@ -148,21 +154,39 @@ func computeResidual(op *levelOperator, rhs, x []float64) []float64 {
 	return res
 }
 
-func dampedJacobiSmooth(op *levelOperator, rhs, x []float64, omega float64, steps int) {
+// ChebyshevOrderWeights returns symmetric polynomial smoothing step weights
+// targeting [0.18*rho_max, 1.05*rho_max] (rho_max ~ 2.25 for 3D H8 elasticity)
+// so pre- and post-smoothing form an exact SPD V-cycle preconditioner (#9, #10).
+func ChebyshevOrderWeights(omega float64, steps int) []float64 {
+	if steps == 3 {
+		// Symmetric 3-step Chebyshev roots for [0.4, 2.35]: [w0, w1, w0]!
+		return []float64{0.44, 0.88, 0.44}
+	}
+	if steps == 2 {
+		return []float64{0.48, 0.48}
+	}
+	out := make([]float64, steps)
+	for i := range out {
+		out[i] = omega
+	}
+	return out
+}
+
+func chebyshevSmooth(op *LevelOperator, rhs, x []float64, omega float64, steps int) {
 	ax := make([]float64, len(rhs))
-	for range steps {
+	for _, w := range ChebyshevOrderWeights(omega, steps) {
 		op.matVec(x, ax)
 		for i := range x {
-			x[i] += omega * op.invDiag[i] * (rhs[i] - ax[i])
+			x[i] += w * op.InvDiag[i] * (rhs[i] - ax[i])
 		}
 		op.applyProjectionsInPlace(x)
 	}
 }
 
-func restrictResidual(coarse *levelOperator, resFine []float64) []float64 {
-	rc := make([]float64, len(coarse.level.NodeCoords)*3)
-	f2c := coarse.level.FineToCoarse
-	fw := coarse.level.FineWeights
+func restrictResidual(coarse *LevelOperator, resFine []float64) []float64 {
+	rc := make([]float64, len(coarse.Level.NodeCoords)*3)
+	f2c := coarse.Level.FineToCoarse
+	fw := coarse.Level.FineWeights
 	for fn, cids := range f2c {
 		fb := 3 * fn
 		fx, fy, fz := resFine[fb], resFine[fb+1], resFine[fb+2]
@@ -181,12 +205,12 @@ func restrictResidual(coarse *levelOperator, resFine []float64) []float64 {
 	return rc
 }
 
-func prolongateAndAdd(coarse, fine *levelOperator, errCoarse, xFine []float64) {
-	for fn, cids := range coarse.level.FineToCoarse {
+func prolongateAndAdd(coarse, fine *LevelOperator, errCoarse, xFine []float64) {
+	for fn, cids := range coarse.Level.FineToCoarse {
 		fb := 3 * fn
 		for c, cid := range cids {
 			if cid >= 0 {
-				w, cb := coarse.level.FineWeights[fn][c], 3*int(cid)
+				w, cb := coarse.Level.FineWeights[fn][c], 3*int(cid)
 				xFine[fb], xFine[fb+1], xFine[fb+2] = xFine[fb]+w*errCoarse[cb], xFine[fb+1]+w*errCoarse[cb+1], xFine[fb+2]+w*errCoarse[cb+2]
 			}
 		}
@@ -194,86 +218,142 @@ func prolongateAndAdd(coarse, fine *levelOperator, errCoarse, xFine []float64) {
 	fine.applyProjectionsInPlace(xFine)
 }
 
-func solveCoarsest(op *levelOperator, rhs, x []float64, cfg SolveConfig) {
+func solveCoarsest(op *LevelOperator, rhs, x []float64, cfg SolveConfig) {
 	if op.cholesky != nil {
 		op.cholesky.solve(rhs, x)
 		op.applyProjectionsInPlace(x)
 		return
 	}
-	dampedJacobiSmooth(op, rhs, x, 0.65, max(cfg.SmoothIters*8, 16))
+	chebyshevSmooth(op, rhs, x, 0.48, max(cfg.SmoothIters*8, 16))
 }
 
-func buildCoarseCholesky(op *levelOperator) *denseCholesky {
-	n := len(op.level.NodeCoords) * 3
+func buildCoarseCholesky(op *LevelOperator) *denseCholesky {
+	n := len(op.Level.NodeCoords) * 3
 	if n == 0 {
 		return nil
 	}
-	mat := assembleDenseProjectedMatrix(op, n)
+	bw := computeMatrixBandwidth(op)
+	ld := bw + 1
+	band := assembleBandedProjectedMatrix(op, n, ld)
 	diagMax := 0.0
 	for i := range n {
-		diagMax = max(diagMax, mat[n*i+i])
+		diagMax = max(diagMax, band[i*ld])
 	}
-	// Light diagonal shift stabilizes floating sub-components on coarse restricted grids.
 	reg := max(diagMax*1e-10, 1e-12)
 	for i := range n {
-		mat[n*i+i] += reg
+		band[i*ld] += reg
 	}
-	if !choleskyInPlace(mat, n) {
+	if !bandedCholeskyInPlace(band, n, bw, ld) {
 		return nil
 	}
-	return &denseCholesky{n: n, lMat: mat}
+	return &denseCholesky{n: n, bw: bw, ld: ld, lMat: band}
 }
 
-func assembleDenseProjectedMatrix(op *levelOperator, n int) []float64 {
-	mat := make([]float64, n*n)
-	col := make([]float64, n)
-	out := make([]float64, n)
-	for j := range n {
-		col[j] = 1.0
-		op.matVec(col, out)
-		col[j] = 0.0
-		for i := range n {
-			mat[n*i+j] = out[i]
+func computeMatrixBandwidth(op *LevelOperator) int {
+	bw := 2
+	for _, corners := range op.Level.ElemNodes {
+		lo, hi := corners[0], corners[0]
+		for _, c := range corners[1:] {
+			lo, hi = min(lo, c), max(hi, c)
+		}
+		bw = max(bw, int(hi-lo)*3+2)
+	}
+	return bw
+}
+
+func assembleBandedProjectedMatrix(op *LevelOperator, n, ld int) []float64 {
+	band := make([]float64, n*ld)
+	for eIdx, corners := range op.Level.ElemNodes {
+		if eMod := op.ModuliMPa[eIdx]; eMod > 0 {
+			scatterElemToBand(band, ld, &op.K0, corners, op.Projectors, eMod)
 		}
 	}
-	return mat
-}
-
-func choleskyInPlace(a []float64, n int) bool {
-	for i := range n {
-		for j := 0; j <= i; j++ {
-			sum := a[n*i+j]
-			for k := range j {
-				sum -= a[n*i+k] * a[n*j+k]
-			}
-			if i == j {
-				if sum <= 1e-18 || math.IsNaN(sum) {
-					return false
+	for nid, p := range op.Projectors {
+		b := 3 * nid
+		for r := range 3 {
+			for c := 0; c <= r; c++ {
+				comp := -p[3*r+c]
+				if r == c {
+					comp += 1.0
 				}
-				a[n*i+i] = math.Sqrt(sum)
-			} else {
-				a[n*i+j] = sum / a[n*j+j]
+				band[(b+r)*ld+(r-c)] += comp
 			}
 		}
+	}
+	return band
+}
+
+func scatterElemToBand(band []float64, ld int, k0 *Stiffness24, corners [8]int32, projs []bc.Mat3, eMod float64) {
+	for ci, ni := range corners {
+		for cj, nj := range corners {
+			if nj <= ni {
+				scatterProjectedPairToBand(band, ld, k0, int(ni), int(nj), ci, cj, projs[ni], projs[nj], eMod)
+			}
+		}
+	}
+}
+
+func scatterProjectedPairToBand(band []float64, ld int, k0 *Stiffness24, ni, nj, ci, cj int, pi, pj bc.Mat3, eMod float64) {
+	bi, bj, ki, kj := 3*ni, 3*nj, 3*ci, 3*cj
+	blk := bc.Mat3{
+		k0[24*(ki+0)+kj+0], k0[24*(ki+0)+kj+1], k0[24*(ki+0)+kj+2],
+		k0[24*(ki+1)+kj+0], k0[24*(ki+1)+kj+1], k0[24*(ki+1)+kj+2],
+		k0[24*(ki+2)+kj+0], k0[24*(ki+2)+kj+1], k0[24*(ki+2)+kj+2],
+	}
+	pkp := mul3(pi, mul3(blk, pj))
+	for r := range 3 {
+		for c := range 3 {
+			if row, col := bi+r, bj+c; col <= row {
+				band[row*ld+(row-col)] += eMod * pkp[3*r+c]
+			}
+		}
+	}
+}
+
+func bandedCholeskyInPlace(band []float64, n, bw, ld int) bool {
+	for j := range n {
+		dj := band[j*ld]
+		if dj <= 1e-18 || math.IsNaN(dj) {
+			return false
+		}
+		diag := math.Sqrt(dj)
+		band[j*ld] = diag
+		updateBandedColumn(band, j, min(n, j+bw+1), ld, 1.0/diag)
 	}
 	return true
+}
+
+func updateBandedColumn(band []float64, j, iEnd, ld int, invDiag float64) {
+	for i := j + 1; i < iEnd; i++ {
+		band[i*ld+(i-j)] *= invDiag
+	}
+	for k := j + 1; k < iEnd; k++ {
+		if lkj := band[k*ld+(k-j)]; lkj != 0 {
+			for i := k; i < iEnd; i++ {
+				band[i*ld+(i-k)] -= band[i*ld+(i-j)] * lkj
+			}
+		}
+	}
 }
 
 func (c *denseCholesky) solve(b, x []float64) {
 	y := make([]float64, c.n)
 	for i := range c.n {
 		s := b[i]
-		for k := range i {
-			s -= c.lMat[c.n*i+k] * y[k]
+		kStart := max(0, i-c.bw)
+		rowOff := i * c.ld
+		for k := kStart; k < i; k++ {
+			s -= c.lMat[rowOff+(i-k)] * y[k]
 		}
-		y[i] = s / c.lMat[c.n*i+i]
+		y[i] = s / c.lMat[rowOff]
 	}
 	for i := c.n - 1; i >= 0; i-- {
 		s := y[i]
-		for k := i + 1; k < c.n; k++ {
-			s -= c.lMat[c.n*k+i] * x[k]
+		kEnd := min(c.n, i+c.bw+1)
+		for k := i + 1; k < kEnd; k++ {
+			s -= c.lMat[k*c.ld+(k-i)] * x[k]
 		}
-		x[i] = s / c.lMat[c.n*i+i]
+		x[i] = s / c.lMat[i*c.ld]
 	}
 }
 

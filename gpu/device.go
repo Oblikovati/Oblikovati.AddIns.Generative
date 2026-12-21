@@ -50,6 +50,18 @@ type DispatchOp struct {
 	GroupZ   uint32
 }
 
+type solverPipelines struct {
+	ready       bool
+	matvec      PipelineHandle
+	smooth      PipelineHandle
+	restrict    PipelineHandle
+	prolong     PipelineHandle
+	cgAxpyDot   PipelineHandle
+	sensitivity PipelineHandle
+	filter3D    PipelineHandle
+	heaviside   PipelineHandle
+}
+
 // Device owns an isolated Vulkan 1.3 compute instance, logical device, SSBO pool,
 // and reusable staging upload/readback ring buffer (#6).
 type Device struct {
@@ -60,6 +72,7 @@ type Device struct {
 	hasSmokePipe bool
 	voxPipe      PipelineHandle
 	hasVoxPipe   bool
+	pipes        solverPipelines
 }
 
 // NewDevice initializes an isolated Vulkan 1.3 compute device ranked by

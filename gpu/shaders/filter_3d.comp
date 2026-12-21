@@ -1,0 +1,40 @@
+#version 450
+
+/* filter_3d.comp (M2-F10 #10): GPU 3D conic density filter forward & adjoint pass:
+ *   mode == 0 (forward): dst[i] = (sum_j w_ij * src[j]) / rowSums[i]
+ *   mode == 1 (adjoint): dst[i] = sum_j (w_ij / rowSums[j]) * src[j] */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RowPtrBuf  { int rowPtr[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ColIdxBuf  { int colIdx[]; };
+layout(std430, set = 0, binding = 2) readonly buffer WeightsBuf { float weights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer RowSumsBuf { float rowSums[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SrcBuf     { float src[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer DstBuf    { float dst[]; };
+
+layout(push_constant) uniform Push {
+    uint numElems;
+    uint mode;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.numElems) return;
+
+    int start = rowPtr[i];
+    int end = rowPtr[i + 1u];
+    float acc = 0.0;
+    if (pc.mode == 0u) {
+        for (int k = start; k < end; k++) {
+            acc += weights[k] * src[colIdx[k]];
+        }
+        dst[i] = acc / rowSums[i];
+    } else {
+        for (int k = start; k < end; k++) {
+            int j = colIdx[k];
+            acc += (weights[k] / rowSums[j]) * src[j];
+        }
+        dst[i] = acc;
+    }
+}

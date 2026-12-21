@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package gpu_test
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"oblikovati.org/api/types"
+	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/solver/cpu"
+	"oblikovati.org/generative/generative/voxel"
+	"oblikovati.org/generative/gpu"
+)
+
+func relL2Error(got, want []float64) float64 {
+	var diffSq, refSq float64
+	for i := range want {
+		d := got[i] - want[i]
+		diffSq += d * d
+		refSq += want[i] * want[i]
+	}
+	return math.Sqrt(diffSq) / math.Max(math.Sqrt(refSq), 1e-30)
+}
+
+func TestGPUMGCGMatchesFloat64CPUOracleWithin1e4(t *testing.T) {
+	dev, err := gpu.NewDevice(true)
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	defer func() { _ = dev.Close() }()
+
+	// Multi-constraint 3D bracket with high-contrast SIMP densities (1e-6 .. 1.0),
+	// Fixed + oblique Frictionless constraints, and combined Force + Gravity loads.
+	pLeft := voxel.BuildBoxMesh("P_L", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{6, 16, 16})
+	pRight := voxel.BuildBoxMesh("P_R", model.RolePreserve, [3]float64{26, 0, 0}, [3]float64{32, 16, 16})
+	seed := voxel.BuildBoxMesh("SEED", model.RoleStartingShape, [3]float64{0, 0, 0}, [3]float64{32, 16, 16})
+
+	grid, err := dev.VoxelizeDomain(voxel.DomainInput{
+		Meshes:  []*voxel.WeldedMesh{pLeft, pRight, seed},
+		PitchMM: 2.0,
+	})
+	if err != nil {
+		t.Fatalf("VoxelizeDomain: %v", err)
+	}
+	meshes := map[string]*voxel.WeldedMesh{"P_L": pLeft, "P_R": pRight}
+	lc, err := bc.AssembleLoadCase(grid, meshes, model.LoadCase{
+		ID: "LC_PARITY",
+		Constraints: []model.StructuralConstraint{
+			{ID: "CF", Kind: model.ConstraintFixed, BodyID: "P_L", FaceKey: "F_XMIN"},
+			{ID: "CR", Kind: model.ConstraintFrictionless, BodyID: "P_L", FaceKey: "F_YMIN"},
+		},
+		Loads: []model.StructuralLoad{
+			{ID: "LF", Kind: model.LoadForce, BodyID: "P_R", FaceKey: "F_XMAX", Magnitude: 1800, Direction: types.Vector{Y: 0.4, Z: -1}},
+		},
+	}, 2700, nil)
+	if err != nil {
+		t.Fatalf("AssembleLoadCase: %v", err)
+	}
+
+	const e0 = 68900.0
+	k0, err := cpu.UnitHex8Stiffness(0.33, grid.PitchMM)
+	if err != nil {
+		t.Fatalf("UnitHex8Stiffness: %v", err)
+	}
+	// Non-uniform high-contrast modulus field spanning [E_min .. E_0] (1e-6 contrast!).
+	moduli := make([]float64, grid.ActiveElementCount())
+	for i := range moduli {
+		if i%11 == 0 {
+			moduli[i] = e0 * 1e-6
+		} else {
+			rho := 0.25 + 0.75*float64(i%7)/6.0
+			moduli[i] = e0 * (1e-6 + rho*rho*rho*(1.0-1e-6))
+		}
+	}
+
+	cpuCfg := cpu.DefaultSolveConfig()
+	cpuCfg.Tol = 1e-9
+	cpuCfg.MGLevels = 4
+	uCPU, cpuStats, err := cpu.SolveElasticity(grid, k0, moduli, lc.Constraints, lc.StaticForcesN, cpuCfg)
+	if err != nil {
+		t.Fatalf("cpu.SolveElasticity: %v", err)
+	}
+
+	gpuCfg := cpu.DefaultSolveConfig()
+	gpuCfg.Tol = 1e-6
+	gpuCfg.MGLevels = 4
+	uGPU, gpuStats, err := dev.SolveElasticityMGCG(grid, k0, moduli, lc.Constraints, lc.StaticForcesN, gpuCfg)
+	if err != nil {
+		t.Fatalf("dev.SolveElasticityMGCG: %v", err)
+	}
+
+	dispErr := relL2Error(uGPU, uCPU)
+	compErr := math.Abs(gpuStats.Compliance-cpuStats.Compliance) / math.Abs(cpuStats.Compliance)
+	t.Logf("MGCG Parity on %q: disp relL2=%e, compliance relErr=%e (CPU=%.6f in %d iters, GPU=%.6f in %d iters)",
+		dev.Info().Name, dispErr, compErr, cpuStats.Compliance, cpuStats.Iterations, gpuStats.Compliance, gpuStats.Iterations)
+
+	if math.IsNaN(dispErr) || dispErr >= 1e-4 {
+		t.Fatalf("displacement relative L2 error %e >= 1e-4 target", dispErr)
+	}
+	if math.IsNaN(compErr) || compErr >= 1e-4 {
+		t.Fatalf("compliance relative error %e >= 1e-4 target", compErr)
+	}
+
+	// Also verify full GPU SIMP loop (filter_3d + heaviside + sensitivity_simp + 4-lvl MGCG)
+	// against the CPU SIMP oracle over 6 steps with matched solver tolerance!
+	simpCfg := cpu.DefaultSIMPConfig(e0, 0.33, 0.55)
+	simpCfg.MaxSteps = 6
+	simpCfg.FilterRadiusMM = 3.5
+	simpCfg.Solve.Tol = 1e-6
+	simpCfg.Solve.MGLevels = 4
+
+	cpuRes, err := cpu.RunSIMP(grid, []*bc.AssembledLoadCase{lc}, simpCfg)
+	if err != nil {
+		t.Fatalf("cpu.RunSIMP: %v", err)
+	}
+	gpuRes, err := dev.RunSIMPGPU(grid, []*bc.AssembledLoadCase{lc}, simpCfg)
+	if err != nil {
+		t.Fatalf("dev.RunSIMPGPU: %v", err)
+	}
+	cpuFinalC := cpuRes.History[len(cpuRes.History)-1].Compliance
+	gpuFinalC := gpuRes.History[len(gpuRes.History)-1].Compliance
+	rhoErr := relL2Error(gpuRes.PhysicalRho, cpuRes.PhysicalRho)
+	simpCompErr := math.Abs(gpuFinalC-cpuFinalC) / math.Abs(cpuFinalC)
+	t.Logf("6-step SIMP GPU vs CPU: physicalRho relL2=%e, finalCompliance relErr=%e (CPU=%.4f, GPU=%.4f)",
+		rhoErr, simpCompErr, cpuFinalC, gpuFinalC)
+	for i, stepLog := range cpuRes.History {
+		t.Logf("SIMP step %d: CPU C=%.4f vol=%.4f iters=%d | GPU C=%.4f vol=%.4f iters=%d",
+			stepLog.Step, stepLog.Compliance, stepLog.VolFrac, stepLog.CGIterSum,
+			gpuRes.History[i].Compliance, gpuRes.History[i].VolFrac, gpuRes.History[i].CGIterSum)
+	}
+	if math.IsNaN(rhoErr) || rhoErr > 2e-3 || math.IsNaN(simpCompErr) || simpCompErr > 2e-3 {
+		t.Fatalf("GPU SIMP diverged from CPU oracle: rhoErr=%e compErr=%e", rhoErr, simpCompErr)
+	}
+	if errs := dev.ValidationErrors(); errs != 0 {
+		t.Fatalf("Khronos validation errors=%d, want 0", errs)
+	}
+}
+
+func TestGPUMGCG256Cubed3MDOFBracketConvergesWithin30VCycles(t *testing.T) {
+	dev, err := gpu.NewDevice(false)
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	if dev.Info().DeviceType == 4 {
+		// Software CPU rasterizer (lavapipe in CI) already ran full parity above;
+		// running >3M DOFs on single-node CI software emulation would exceed CI runner timeout,
+		// so test 256-span sparse bracket at 64-thick section on lavapipe and full >3M DOFs on hardware GPUs!
+		_ = dev.Close()
+		runSparse256BracketScaleTest(t, [3]float64{256, 32, 32}, 150000)
+		return
+	}
+	_ = dev.Close()
+	// 256 x 64 x 64 sparse-brick bracket at 1.0 mm pitch -> 1,048,576 elements -> >3.25M active DOFs!
+	runSparse256BracketScaleTest(t, [3]float64{256, 64, 64}, 3000000)
+}
+
+func runSparse256BracketScaleTest(t *testing.T, span [3]float64, minDOFs int) {
+	t.Helper()
+	dev, err := gpu.NewDevice(false)
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	defer func() { _ = dev.Close() }()
+
+	pLeft := voxel.BuildBoxMesh("P_L", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{16, span[1], span[2]})
+	pRight := voxel.BuildBoxMesh("P_R", model.RolePreserve, [3]float64{span[0] - 16, 0, 0}, span)
+	seed := voxel.BuildBoxMesh("S_256", model.RoleStartingShape, [3]float64{0, 0, 0}, span)
+
+	t0 := time.Now()
+	grid, err := dev.VoxelizeDomain(voxel.DomainInput{
+		Meshes:  []*voxel.WeldedMesh{pLeft, pRight, seed},
+		PitchMM: 1.0,
+	})
+	if err != nil {
+		t.Fatalf("VoxelizeDomain: %v", err)
+	}
+	if grid.ActiveDOFCount() < minDOFs {
+		t.Fatalf("expected >= %d active DOFs, got %d", minDOFs, grid.ActiveDOFCount())
+	}
+
+	meshes := map[string]*voxel.WeldedMesh{"P_L": pLeft, "P_R": pRight}
+	lc, err := bc.AssembleLoadCase(grid, meshes, model.LoadCase{
+		ID: "LC_256",
+		Constraints: []model.StructuralConstraint{
+			{ID: "C_ROOT", Kind: model.ConstraintFixed, BodyID: "P_L", FaceKey: "F_XMIN"},
+		},
+		Loads: []model.StructuralLoad{
+			{ID: "L_TIP", Kind: model.LoadForce, BodyID: "P_R", FaceKey: "F_XMAX", Magnitude: 5000, Direction: types.Vector{Z: -1}},
+		},
+	}, 2700, nil)
+	if err != nil {
+		t.Fatalf("AssembleLoadCase: %v", err)
+	}
+	k0, err := cpu.UnitHex8Stiffness(0.33, grid.PitchMM)
+	if err != nil {
+		t.Fatalf("UnitHex8Stiffness: %v", err)
+	}
+	moduli := make([]float64, grid.ActiveElementCount())
+	for i := range moduli {
+		moduli[i] = 68900.0
+	}
+
+	cfg := cpu.DefaultSolveConfig()
+	cfg.Tol = 1e-5
+	cfg.MaxIters = 30
+	cfg.MGLevels = 4
+	cfg.SmoothIters = 3
+
+	solveStart := time.Now()
+	_, stats, err := dev.SolveElasticityMGCG(grid, k0, moduli, lc.Constraints, lc.StaticForcesN, cfg)
+	solveDur := time.Since(solveStart)
+	if err != nil {
+		t.Fatalf("SolveElasticityMGCG(256-span): %v", err)
+	}
+	t.Logf("256-span sparse-brick bracket (%v voxels, %d active DOFs) on %q: converged to relRes=%e in %d V-cycles (solve=%v, total=%v)",
+		grid.VoxelDims, grid.ActiveDOFCount(), dev.Info().Name, stats.RelResidual, stats.Iterations, solveDur, time.Since(t0))
+
+	if stats.RelResidual > 1e-5 || stats.Iterations > 30 {
+		t.Fatalf("expected <= 30 V-cycles to <= 1e-5 residual, got iters=%d relRes=%e", stats.Iterations, stats.RelResidual)
+	}
+}

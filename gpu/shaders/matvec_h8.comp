@@ -1,0 +1,82 @@
+#version 450
+
+/* matvec_h8.comp (M2-F10 #10): Race-free node-centric matrix-free H8 stiffness-vector
+ * product y = (P K(E) P + (I - P)) x without global matrix assembly or float atomics.
+ * Loads the 24x24 unit H8 stiffness template K0(nu, h) into Vulkan workgroup shared
+ * memory (576 floats = 2304 bytes = 2.25 KB), gathers the <=8 incident H8 elements per
+ * active node, applies per-node Fixed/Pin/Frictionless/Remote 3x3 orthogonal projectors
+ * P_i on both input and output, and adds the nullspace complement (I - P_i) x_i. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer K0Buf        { float k0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf { int elemNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ModuliBuf    { float moduli[]; };
+layout(std430, set = 0, binding = 3) readonly buffer NodeIncBuf   { int nodeInc[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ProjBuf      { float proj[]; };
+layout(std430, set = 0, binding = 5) readonly buffer VecXBuf      { float xVec[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer VecYBuf     { float yVec[]; };
+
+layout(push_constant) uniform Push {
+    uint numNodes;
+} pc;
+
+shared float sK0[576];
+
+vec3 applyProj(uint nid, vec3 v) {
+    uint b = 9u * nid;
+    return vec3(
+        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
+        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
+        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+    );
+}
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    for (uint k = lid; k < 576u; k += 64u) {
+        sK0[k] = k0[k];
+    }
+    barrier();
+
+    uint nid = gl_GlobalInvocationID.x;
+    if (nid >= pc.numNodes) return;
+
+    uint base3 = 3u * nid;
+    vec3 xi = vec3(xVec[base3], xVec[base3 + 1u], xVec[base3 + 2u]);
+    vec3 pxi = applyProj(nid, xi);
+
+    vec3 acc = vec3(0.0);
+    for (uint slot = 0u; slot < 8u; slot++) {
+        int packed = nodeInc[8u * nid + slot];
+        if (packed < 0) continue;
+        uint elemIdx = uint(packed >> 3);
+        uint cRow = uint(packed & 7);
+        float eMod = moduli[elemIdx];
+        if (eMod <= 0.0) continue;
+
+        uint r0 = 3u * cRow;
+        vec3 eForce = vec3(0.0);
+        uint elemBase = 8u * elemIdx;
+        for (uint cCol = 0u; cCol < 8u; cCol++) {
+            uint jNode = uint(elemNodes[elemBase + cCol]);
+            uint jb = 3u * jNode;
+            vec3 xj = applyProj(jNode, vec3(xVec[jb], xVec[jb + 1u], xVec[jb + 2u]));
+            uint col0 = 3u * cCol;
+
+            uint kRow0 = 24u * (r0 + 0u) + col0;
+            uint kRow1 = 24u * (r0 + 1u) + col0;
+            uint kRow2 = 24u * (r0 + 2u) + col0;
+
+            eForce.x += sK0[kRow0 + 0u] * xj.x + sK0[kRow0 + 1u] * xj.y + sK0[kRow0 + 2u] * xj.z;
+            eForce.y += sK0[kRow1 + 0u] * xj.x + sK0[kRow1 + 1u] * xj.y + sK0[kRow1 + 2u] * xj.z;
+            eForce.z += sK0[kRow2 + 0u] * xj.x + sK0[kRow2 + 1u] * xj.y + sK0[kRow2 + 2u] * xj.z;
+        }
+        acc += eMod * eForce;
+    }
+
+    vec3 outV = applyProj(nid, acc) + (xi - pxi);
+    yVec[base3 + 0u] = outV.x;
+    yVec[base3 + 1u] = outV.y;
+    yVec[base3 + 2u] = outV.z;
+}

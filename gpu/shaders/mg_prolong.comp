@@ -1,0 +1,46 @@
+#version 450
+
+/* mg_prolong.comp (M2-F10 #10): Trilinear prolongation from coarse error e_coarse
+ * onto fine grid solution x_fine <- P_fine (x_fine + P_trilinear * e_coarse). */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer FineToCoarseBuf { int f2c[]; };
+layout(std430, set = 0, binding = 1) readonly buffer FineWeightsBuf  { float fw[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ProjFineBuf     { float proj[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ErrCoarseBuf    { float errCoarse[]; };
+layout(std430, set = 0, binding = 4) buffer XFineBuf                 { float xFine[]; };
+
+layout(push_constant) uniform Push {
+    uint numFineNodes;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    uint b = 9u * nid;
+    return vec3(
+        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
+        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
+        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+    );
+}
+
+void main() {
+    uint fn = gl_GlobalInvocationID.x;
+    if (fn >= pc.numFineNodes) return;
+
+    vec3 delta = vec3(0.0);
+    uint base8 = 8u * fn;
+    for (uint c = 0u; c < 8u; c++) {
+        int cid = f2c[base8 + c];
+        if (cid < 0) continue;
+        float w = fw[base8 + c];
+        uint cb = 3u * uint(cid);
+        delta += w * vec3(errCoarse[cb], errCoarse[cb + 1u], errCoarse[cb + 2u]);
+    }
+    uint fb = 3u * fn;
+    vec3 cur = vec3(xFine[fb], xFine[fb + 1u], xFine[fb + 2u]);
+    vec3 upd = applyProj(fn, cur + delta);
+    xFine[fb + 0u] = upd.x;
+    xFine[fb + 1u] = upd.y;
+    xFine[fb + 2u] = upd.z;
+}

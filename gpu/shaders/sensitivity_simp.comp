@@ -1,0 +1,60 @@
+#version 450
+
+/* sensitivity_simp.comp (M2-F10 #10): GPU element compliance + self-weight adjoint
+ * sensitivity kernel:
+ *   dc_e += -dEdPhys_e * (u_e^T K0 u_e) + 2 * u_e^T (df_grav / d_rho_e) */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer K0Buf        { float k0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf { int elemNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer DispBuf      { float uVec[]; };
+layout(std430, set = 0, binding = 3) readonly buffer DEdPhysBuf   { float dEdPhys[]; };
+layout(std430, set = 0, binding = 4) buffer SensOutBuf            { float dc[]; };
+
+layout(push_constant) uniform Push {
+    uint numElems;
+    float dfGravX;
+    float dfGravY;
+    float dfGravZ;
+} pc;
+
+shared float sK0[576];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    for (uint k = lid; k < 576u; k += 64u) {
+        sK0[k] = k0[k];
+    }
+    barrier();
+
+    uint eIdx = gl_GlobalInvocationID.x;
+    if (eIdx >= pc.numElems) return;
+
+    float ue[24];
+    float uDotDf = 0.0;
+    uint eb = 8u * eIdx;
+    for (uint c = 0u; c < 8u; c++) {
+        uint nid = uint(elemNodes[eb + c]);
+        uint nb = 3u * nid;
+        float ux = uVec[nb + 0u];
+        float uy = uVec[nb + 1u];
+        float uz = uVec[nb + 2u];
+        ue[3u * c + 0u] = ux;
+        ue[3u * c + 1u] = uy;
+        ue[3u * c + 2u] = uz;
+        uDotDf += 0.125 * (ux * pc.dfGravX + uy * pc.dfGravY + uz * pc.dfGravZ);
+    }
+
+    float ce = 0.0;
+    for (uint i = 0u; i < 24u; i++) {
+        float row = 0.0;
+        uint ro = 24u * i;
+        for (uint j = 0u; j < 24u; j++) {
+            row += sK0[ro + j] * ue[j];
+        }
+        ce += ue[i] * row;
+    }
+
+    dc[eIdx] += -dEdPhys[eIdx] * ce + 2.0 * uDotDf;
+}

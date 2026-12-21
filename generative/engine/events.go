@@ -12,6 +12,7 @@ import (
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/preview"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
 )
@@ -108,6 +109,8 @@ func (e *Engine) executeCommand(cmdID string) error {
 		return e.cloneActiveStudy()
 	case ui.CmdRunPreCheck:
 		return e.runPreCheck()
+	case ui.CmdPreviewer:
+		return e.toggleLivePreviewer()
 	case ui.CmdEditModel:
 		return space.ShowSimplifyPanel(e.client, space.SimplifySpec{MaxFilletRadiusMM: 2, MaxHoleDiameterMM: 3})
 	case ui.CmdObstacleOffset:
@@ -252,6 +255,7 @@ func (e *Engine) applyRoleDraft(st *model.Study, draft prepDraft) {
 	}
 	e.persistStudies()
 	_ = e.syncWorkbench()
+	_ = e.refreshPreviewIfActive()
 }
 
 func (e *Engine) applyOffsetDraft(st *model.Study, draft prepDraft) {
@@ -434,4 +438,32 @@ func (e *Engine) runPreCheck() error {
 	e.mu.Unlock()
 	rep := model.EvaluatePreCheck(e.activeStudy(), space.TransientBRepOverlapChecker{Client: e.client, Offsets: e.offsets})
 	return ui.ShowMonitorAndPreCheck(e.client, rep, nil, true)
+}
+
+func (e *Engine) toggleLivePreviewer() error {
+	e.mu.Lock()
+	e.previewActive = !e.previewActive
+	active := e.previewActive
+	e.mu.Unlock()
+	if !active {
+		return e.client.Graphics().Delete(preview.PreviewGraphicsID)
+	}
+	return e.refreshPreviewIfActive()
+}
+
+func (e *Engine) refreshPreviewIfActive() error {
+	e.mu.Lock()
+	active := e.previewActive
+	st := e.studies.ActiveStudy()
+	e.mu.Unlock()
+	if !active || st == nil {
+		return nil
+	}
+	res, err := preview.RunAndStreamToHost(e.client, st, preview.DefaultConfig())
+	if err != nil {
+		e.logger.Warn("generative: live previewer skipped", "err", err)
+		return err
+	}
+	e.logger.Info("generative: live 3D previewer updated", "tris", len(res.Surface.Indices)/3, "elapsedMs", res.Elapsed.Milliseconds(), "gpu", res.UsedGPU)
+	return nil
 }

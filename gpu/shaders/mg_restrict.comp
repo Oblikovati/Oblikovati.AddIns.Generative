@@ -1,0 +1,46 @@
+#version 450
+
+/* mg_restrict.comp (M2-F10 #10): Race-free CSR gather restriction from fine grid
+ * residual r_fine to coarse grid r_coarse = P_coarse (R * r_fine), without float atomics. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RowPtrBuf    { int rowPtr[]; };
+layout(std430, set = 0, binding = 1) readonly buffer FineIdsBuf   { int fineIds[]; };
+layout(std430, set = 0, binding = 2) readonly buffer FineWtsBuf   { float fineWts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjCoarse   { float proj[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ResFineBuf   { float resFine[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer ResCoarse   { float resCoarse[]; };
+
+layout(push_constant) uniform Push {
+    uint numCoarseNodes;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    uint b = 9u * nid;
+    return vec3(
+        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
+        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
+        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+    );
+}
+
+void main() {
+    uint cid = gl_GlobalInvocationID.x;
+    if (cid >= pc.numCoarseNodes) return;
+
+    int start = rowPtr[cid];
+    int end = rowPtr[cid + 1u];
+    vec3 acc = vec3(0.0);
+    for (int k = start; k < end; k++) {
+        uint fn = uint(fineIds[k]);
+        float w = fineWts[k];
+        uint fb = 3u * fn;
+        acc += w * vec3(resFine[fb], resFine[fb + 1u], resFine[fb + 2u]);
+    }
+    vec3 outV = applyProj(cid, acc);
+    uint cb = 3u * cid;
+    resCoarse[cb + 0u] = outV.x;
+    resCoarse[cb + 1u] = outV.y;
+    resCoarse[cb + 2u] = outV.z;
+}

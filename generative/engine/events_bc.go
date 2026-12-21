@@ -69,6 +69,7 @@ func (e *Engine) applyConstraintDraft(st *model.Study, draft prepDraft) {
 	e.mu.Unlock()
 	e.persistStudies()
 	_ = e.syncWorkbench()
+	_ = e.refreshPreviewIfActive()
 }
 
 func (e *Engine) applyLoadDraft(st *model.Study, draft prepDraft) {
@@ -87,6 +88,7 @@ func (e *Engine) applyLoadDraft(st *model.Study, draft prepDraft) {
 	e.mu.Unlock()
 	e.persistStudies()
 	_ = e.syncWorkbench()
+	_ = e.refreshPreviewIfActive()
 }
 
 func (e *Engine) resolveDraftTargetFace(st *model.Study, draft prepDraft, needFace bool) (string, bool) {
