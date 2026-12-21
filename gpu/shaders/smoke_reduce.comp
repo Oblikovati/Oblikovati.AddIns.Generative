@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* smoke_reduce.comp (M2-F06 #6): verifies device-local SSBO writes, push constants,
+ * compute-to-compute VkMemoryBarrier2, and GL_KHR_shader_subgroup_arithmetic
+ * subgroupAdd + shared-memory workgroup reduction.
+ *
+ * Operation:
+ *   C[i] = alpha * A[i] + B[i]
+ *   Partials[gl_WorkGroupID.x] = sum_{lane in workgroup} C[i]
+ */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer BufA { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BufB { float b[]; };
+layout(std430, set = 0, binding = 2) buffer BufC { float c[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer BufPartials { float partials[]; };
+
+layout(push_constant) uniform Push {
+    uint count;
+    float alpha;
+} pc;
+
+shared float sgSums[64];
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    float val = 0.0;
+    if (gid < pc.count) {
+        val = pc.alpha * a[gid] + b[gid];
+        c[gid] = val;
+    }
+
+    float subSum = subgroupAdd(val);
+    if (subgroupElect()) {
+        sgSums[gl_SubgroupID] = subSum;
+    }
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0) {
+        float total = 0.0;
+        for (uint s = 0; s < gl_NumSubgroups; s++) {
+            total += sgSums[s];
+        }
+        partials[gl_WorkGroupID.x] = total;
+    }
+}

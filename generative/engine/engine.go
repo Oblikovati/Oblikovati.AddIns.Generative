@@ -11,43 +11,86 @@ import (
 	"sync"
 
 	"oblikovati.org/api/client"
+	"oblikovati.org/api/types"
+	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/preview"
+	"oblikovati.org/generative/generative/solver"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
 )
 
 const eventQueueDepth = 64
 
-// prepDraft holds active TaskPanel draft inputs while a floating dialog is open.
-type prepDraft struct {
-	role        model.BodyRole
-	bodyKey     string
-	faceKeys    []string
-	offsetMM    float64
-	symKind     model.SymmetryKind
-	symRef      string
+type faceTargetRef struct {
+	bodyKey string
+	faceKey string
+}
+
+type targetDraft struct {
+	role     model.BodyRole
+	bodyKey  string
+	faceKeys []string
+	faceRefs []faceTargetRef
+	offsetMM float64
+}
+
+type symmetryDraft struct {
+	kind        model.SymmetryKind
+	ref         string
 	cyclicOrder int
 }
 
+type constraintDraft struct {
+	kind          model.ConstraintKind
+	pinRadial     bool
+	pinAxial      bool
+	pinTangent    bool
+	lockRotations bool
+	axisDir       [3]float64
+	remoteMM      [3]float64
+}
+
+type loadDraft struct {
+	kind      model.LoadKind
+	magnitude float64
+	dir       [3]float64
+	remoteMM  [3]float64
+}
+
+type panelDrafts struct {
+	target     targetDraft
+	symmetry   symmetryDraft
+	constraint constraintDraft
+	load       loadDraft
+}
+
 // Engine owns the active Generative Design session, study set, host client,
-// transient offset registry, and a single FIFO worker goroutine.
+// compute solver backend, transient offset registry, and FIFO worker goroutine.
 type Engine struct {
 	client           *client.Client
 	logger           *slog.Logger
+	backend          solver.Backend
+	ownsBackend      bool
 	mu               sync.Mutex
 	closed           bool
 	inEnv            bool
 	inspectorVisible bool
 	monitorVisible   bool
-	draft            prepDraft
+	previewActive    bool
+	lastPreviewMesh  preview.Mesh
+	themeKind        types.ThemeKind
+	activeLoadCaseID string
+	drafts           panelDrafts
 	eventCh          chan []byte
 	doneCh           chan struct{}
 	studies          *model.StudySet
 	offsets          *space.OffsetRegistry
 }
 
-// NewEngine constructs an Engine with a silent JSON logger and starts its FIFO loop.
+// NewEngine constructs an Engine with a silent JSON logger and default solver Backend.
 //
 //	eng := engine.NewEngine(caller)
 func NewEngine(caller client.Caller) *Engine {
@@ -58,20 +101,44 @@ func NewEngine(caller client.Caller) *Engine {
 //
 //	eng := engine.NewEngineWithLogger(caller, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 func NewEngineWithLogger(caller client.Caller, logger *slog.Logger) *Engine {
-	if logger == nil {
-		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
-	}
+	return NewEngineWithDeps(caller, logger, nil)
+}
+
+// NewEngineWithDeps constructs an Engine with an injected logger and optional
+// solver.Backend (selecting the default runtime Backend when backend is nil; #6).
+//
+//	eng := engine.NewEngineWithDeps(caller, logger, solver.NewCPUBackend("test"))
+func NewEngineWithDeps(caller client.Caller, logger *slog.Logger, backend solver.Backend) *Engine {
+	log, b, owns := resolveEngineDeps(logger, backend)
 	e := &Engine{
-		client:  client.New(caller),
-		logger:  logger,
-		draft:   prepDraft{offsetMM: 2.0, symKind: model.SymmetryPlanar, cyclicOrder: 4},
-		eventCh: make(chan []byte, eventQueueDepth),
-		doneCh:  make(chan struct{}),
-		studies: model.NewDefaultStudySet(),
-		offsets: space.NewOffsetRegistry(),
+		client: client.New(caller), logger: log, backend: b, ownsBackend: owns,
+		themeKind: types.ThemeDark, drafts: defaultPanelDrafts(),
+		eventCh: make(chan []byte, eventQueueDepth), doneCh: make(chan struct{}),
+		studies: model.NewDefaultStudySet(), offsets: space.NewOffsetRegistry(),
 	}
 	go e.runEventLoop()
 	return e
+}
+
+func resolveEngineDeps(logger *slog.Logger, backend solver.Backend) (*slog.Logger, solver.Backend, bool) {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
+	if backend != nil {
+		return logger, backend, false
+	}
+	return logger, solver.SelectBackend(nil), true
+}
+
+func defaultPanelDrafts() panelDrafts {
+	return panelDrafts{
+		target:   targetDraft{offsetMM: 2.0},
+		symmetry: symmetryDraft{kind: model.SymmetryPlanar, cyclicOrder: 4},
+		constraint: constraintDraft{
+			kind: model.ConstraintFixed, pinRadial: true, pinAxial: true, lockRotations: true,
+		},
+		load: loadDraft{kind: model.LoadForce, magnitude: 1000.0, dir: [3]float64{0, 0, -1}},
+	}
 }
 
 // Start registers the Generative Design workbench without opening any docks or
@@ -82,6 +149,9 @@ func (e *Engine) Start() error {
 	if e.isClosed() {
 		return nil
 	}
+	if info := e.backend.Info(); info.FallbackReason != "" {
+		e.logger.Info("generative: solver backend initialized on CPU", "reason", info.FallbackReason)
+	}
 	if err := ui.RegisterWorkbench(e.client); err != nil {
 		return err
 	}
@@ -89,8 +159,8 @@ func (e *Engine) Start() error {
 	return nil
 }
 
-// Shutdown closes the FIFO event queue, drains queued events, and releases
-// any tracked transient offset handles.
+// Shutdown closes the FIFO event queue, drains queued events, releases
+// transient offset handles, and closes the owned compute solver backend.
 //
 //	eng.Shutdown()
 func (e *Engine) Shutdown() {
@@ -104,6 +174,9 @@ func (e *Engine) Shutdown() {
 	e.mu.Unlock()
 	<-e.doneCh
 	e.offsets.ReleaseAll(e.client)
+	if e.ownsBackend && e.backend != nil {
+		_ = e.backend.Close()
+	}
 }
 
 // Notify enqueues a host push-event payload onto the FIFO worker loop.
@@ -196,14 +269,32 @@ func (e *Engine) isClosed() bool {
 
 func (e *Engine) enterEnvironment(entering bool) error {
 	e.mu.Lock()
-	e.inEnv = entering
-	e.inspectorVisible = entering
-	e.monitorVisible = false
+	e.inEnv, e.inspectorVisible, e.monitorVisible = entering, entering, false
+	wasPreview := e.previewActive
+	if !entering {
+		e.previewActive, e.lastPreviewMesh = false, preview.Mesh{}
+	}
 	e.mu.Unlock()
 	if entering {
 		return e.syncWorkbench()
 	}
+	e.clearViewportOverlaysOnExit(wasPreview)
 	return nil
+}
+
+func (e *Engine) clearViewportOverlaysOnExit(wasPreview bool) {
+	if wasPreview {
+		_, err := e.client.Commands().SetState(wire.SetCommandStateArgs{ID: ui.CmdPreviewer, Active: false})
+		e.logIfErr("reset previewer toggle on exit", err)
+		e.logIfErr("delete preview mesh on exit", e.client.Graphics().Delete(preview.PreviewGraphicsID))
+	}
+	e.logIfErr("clear boundary glyphs on exit", bc.ClearBoundaryGlyphs(e.client))
+}
+
+func (e *Engine) logIfErr(action string, err error) {
+	if err != nil {
+		e.logger.Warn("generative: "+action, "err", err)
+	}
 }
 
 func isGenerativeEnv(id string) bool {

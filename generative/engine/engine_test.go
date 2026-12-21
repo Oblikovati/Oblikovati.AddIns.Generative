@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/engine"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/space"
@@ -35,7 +36,15 @@ func (f *fakeHostCaller) Call(method string, _ []byte) ([]byte, error) {
 	case wire.MethodBrepOffsetFaces:
 		return json.Marshal(wire.BrepHandleResult{Handle: 9})
 	case wire.MethodBodyList:
-		return json.Marshal(wire.BodyListResult{Bodies: []wire.BodyInfo{{Key: "B1", Name: "Boss"}}})
+		return json.Marshal(wire.BodyListResult{Bodies: []wire.BodyInfo{{Key: "B1", Name: "Boss", FaceKeys: []string{"F1", "F2"}}}})
+	case wire.MethodBodyCalculateFacets:
+		return json.Marshal(wire.FacetSetResult{
+			VertexCount:       8,
+			FacetCount:        12,
+			VertexCoordinates: []float64{0, 0, 0, 4, 0, 0, 4, 1, 0, 0, 1, 0, 0, 0, 1, 4, 0, 1, 4, 1, 1, 0, 1, 1},
+			VertexIndices:     []int{0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7},
+			IndexCountPerFace: []int{18, 18},
+		})
 	}
 	return []byte(`{"ok":true}`), nil
 }
@@ -77,7 +86,7 @@ func TestEngineInteractiveEnvironmentAndTaskPanels(t *testing.T) {
 		ui.CmdNewStudy, ui.CmdCloneStudy, ui.CmdEditModel, ui.CmdAssignPreserve,
 		ui.CmdAssignObstacle, ui.CmdObstacleOffset, ui.CmdAssignStarting,
 		ui.CmdAddSymmetry, ui.CmdAddConstraint, ui.CmdAddLoad,
-		ui.CmdCriteria, ui.CmdRunPreCheck, ui.CmdExplore, ui.CmdFinish, "unknown.cmd",
+		ui.CmdCriteria, ui.CmdRunPreCheck, ui.CmdPreviewer, ui.CmdExplore, ui.CmdFinish, "unknown.cmd",
 	} {
 		send(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: cmd}))
 	}
@@ -85,11 +94,33 @@ func TestEngineInteractiveEnvironmentAndTaskPanels(t *testing.T) {
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskAssignRoleID, Accepted: true}))
 	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: space.CtrlSimplifyRefs, Refs: []string{"B1"}}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskSimplifyID, Accepted: true}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: "refs:obstacle", Refs: []string{"B1"}}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlOffsetMM, Value: "3.0"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskObstacleOffsetID, Accepted: true}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryKind, Value: "cyclic"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryOrder, Value: "6"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskSymmetryID, Accepted: true}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlConstraintKind, Value: "remote"}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: bc.CtrlConstraintRefs, Refs: []string{"B1:F1"}}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinRadial, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinAxial, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinTangent, Value: "false"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLockRotations, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlAxisDirZ, Value: "1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlRemoteX, Value: "-5"}))
+	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskConstraintID, Accepted: true}))
+	send(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: ui.FormatNodeRef(ui.NodeLoadCase, "STUDY_1", "LC_1")}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadKind, Value: "bearing"}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: bc.CtrlLoadRefs, Refs: []string{"face:B1:F2"}}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadMag, Value: "2500"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirX, Value: "1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirY, Value: "0"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirZ, Value: "-1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadRemoteX, Value: "10"}))
+	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskLoadID, Accepted: true}))
+	// Toggle Live 3D Previewer on and off once Preserve, Constraint, and Load are assigned!
+	send(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdPreviewer}))
+	send(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdPreviewer}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlPreCheckTable, Value: "BC_NOT_ON_PRESERVE:0:B1"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskAssignRoleID, Accepted: false}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlResolution, Value: "fine"}))

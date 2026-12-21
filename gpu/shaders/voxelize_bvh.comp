@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* voxelize_bvh.comp (M2-F07 #7): 1 workgroup (8x8x8 = 512 threads) per candidate
+ * sparse brick. Traverses per-body watertight SAH BVHs (preserving exact boolean
+ * union across overlapping same-role bodies), performs 3-axis (+X, +Y, +Z)
+ * ray-parity majority voting + exact unsigned point-to-triangle distance
+ * (Ericson §5.1.5), and compacts only active (or symmetry-relevant) bricks via
+ * workgroup shared-memory reduction so empty/pure-Obstacle bricks transfer zero
+ * bytes back to the host. */
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer NodeBoundsBuf  { vec4 nodeBounds[]; };
+layout(std430, set = 0, binding = 1) readonly buffer NodeMetaBuf    { ivec4 nodeMeta[]; };
+layout(std430, set = 0, binding = 2) readonly buffer TriVertsBuf    { vec4 triVerts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer RoleRootsBuf   { int roleRoots[]; };
+layout(std430, set = 0, binding = 4) readonly buffer BrickCoordBuf  { ivec4 brickCoords[]; };
+layout(std430, set = 0, binding = 5) coherent buffer ActiveCountBuf { uint activeCount; };
+layout(std430, set = 0, binding = 6) writeonly buffer OutCoordsBuf  { ivec4 outCoords[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer OutFlagsBuf   { uint outFlags[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer OutPhiBuf     { float outPhi[]; };
+
+layout(push_constant) uniform Push {
+    vec4 originAndPitch; /* xyz = originMM, w = pitchMM */
+    float bandMM;
+    uint hasStarters;
+    uint numBricks;
+    uint keepObstacles;
+    ivec4 roleStarts;    /* x = preserveStart, y = obstacleStart, z = starterStart */
+    ivec4 roleCounts;    /* x = preserveCount, y = obstacleCount, z = starterCount */
+} pc;
+
+shared uint sHasRelevant;
+shared uint sOutSlot;
+
+bool rayHitsAABB(vec3 orig, vec3 invDir, vec3 bmin, vec3 bmax, out float tminOut) {
+    vec3 t1 = (bmin - orig) * invDir;
+    vec3 t2 = (bmax - orig) * invDir;
+    vec3 tlo = min(t1, t2);
+    vec3 thi = max(t1, t2);
+    tminOut = max(0.0, max(tlo.x, max(tlo.y, tlo.z)));
+    float tmax = min(thi.x, min(thi.y, thi.z));
+    return tmax >= tminOut;
+}
+
+bool rayHitsTri(vec3 orig, vec3 dir, int triIdx) {
+    vec3 a = triVerts[3 * triIdx + 0].xyz;
+    vec3 b = triVerts[3 * triIdx + 1].xyz;
+    vec3 c = triVerts[3 * triIdx + 2].xyz;
+    vec3 e1 = b - a;
+    vec3 e2 = c - a;
+    vec3 h = cross(dir, e2);
+    float det = dot(e1, h);
+    if (abs(det) < 1e-10) return false;
+    float invDet = 1.0 / det;
+    vec3 s = orig - a;
+    float u = invDet * dot(s, h);
+    if (u < 0.0 || u > 1.0) return false;
+    vec3 q = cross(s, e1);
+    float v = invDet * dot(dir, q);
+    if (v < 0.0 || (u + v) > 1.0) return false;
+    float t = invDet * dot(e2, q);
+    return t > 1e-7;
+}
+
+float pointAABBDistSq(vec3 p, vec3 bmin, vec3 bmax) {
+    vec3 d = max(max(bmin - p, p - bmax), vec3(0.0));
+    return dot(d, d);
+}
+
+float pointTriDistSq(vec3 p, int triIdx) {
+    vec3 a = triVerts[3 * triIdx + 0].xyz;
+    vec3 b = triVerts[3 * triIdx + 1].xyz;
+    vec3 c = triVerts[3 * triIdx + 2].xyz;
+    vec3 ab = b - a;
+    vec3 ac = c - a;
+    vec3 ap = p - a;
+    float d1 = dot(ab, ap);
+    float d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return dot(ap, ap);
+
+    vec3 bp = p - b;
+    float d3 = dot(ab, bp);
+    float d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return dot(bp, bp);
+
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        float v = d1 / (d1 - d3);
+        vec3 d = p - (a + v * ab);
+        return dot(d, d);
+    }
+
+    vec3 cp = p - c;
+    float d5 = dot(ab, cp);
+    float d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return dot(cp, cp);
+
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        float w = d2 / (d2 - d6);
+        vec3 d = p - (a + w * ac);
+        return dot(d, d);
+    }
+
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        vec3 d = p - (b + w * (c - b));
+        return dot(d, d);
+    }
+
+    float denom = 1.0 / (va + vb + vc);
+    float v = vb * denom;
+    float w = vc * denom;
+    vec3 d = p - (a + ab * v + ac * w);
+    return dot(d, d);
+}
+
+int countRayHitsBVH(int root, vec3 orig, vec3 dir) {
+    if (root < 0) return 0;
+    vec3 invDir = 1.0 / dir;
+    float tRoot;
+    if (!rayHitsAABB(orig, invDir, nodeBounds[2 * root].xyz, nodeBounds[2 * root + 1].xyz, tRoot)) {
+        return 0;
+    }
+    int stack[32];
+    int sp = 0;
+    stack[sp++] = root;
+    int hits = 0;
+    while (sp > 0) {
+        int nid = stack[--sp];
+        ivec4 meta = nodeMeta[nid];
+        if (meta.w > 0) {
+            for (int i = 0; i < meta.w; i++) {
+                if (rayHitsTri(orig, dir, meta.z + i)) hits++;
+            }
+        } else if (sp <= 30) {
+            int l = meta.x;
+            int r = meta.y;
+            float tl, tr;
+            bool hl = rayHitsAABB(orig, invDir, nodeBounds[2 * l].xyz, nodeBounds[2 * l + 1].xyz, tl);
+            bool hr = rayHitsAABB(orig, invDir, nodeBounds[2 * r].xyz, nodeBounds[2 * r + 1].xyz, tr);
+            if (hl && hr) {
+                if (tl < tr) { stack[sp++] = r; stack[sp++] = l; }
+                else         { stack[sp++] = l; stack[sp++] = r; }
+            } else if (hl) {
+                stack[sp++] = l;
+            } else if (hr) {
+                stack[sp++] = r;
+            }
+        }
+    }
+    return hits;
+}
+
+float unsignedDistBVH(int root, vec3 p, float capMM) {
+    if (root < 0) return capMM;
+    float bestSq = capMM * capMM;
+    if (pointAABBDistSq(p, nodeBounds[2 * root].xyz, nodeBounds[2 * root + 1].xyz) > bestSq) {
+        return capMM;
+    }
+    int stack[32];
+    int sp = 0;
+    stack[sp++] = root;
+    while (sp > 0) {
+        int nid = stack[--sp];
+        ivec4 meta = nodeMeta[nid];
+        if (meta.w > 0) {
+            for (int i = 0; i < meta.w; i++) {
+                float d2 = pointTriDistSq(p, meta.z + i);
+                if (d2 < bestSq) bestSq = d2;
+            }
+        } else if (sp <= 30) {
+            int l = meta.x;
+            int r = meta.y;
+            float dl = pointAABBDistSq(p, nodeBounds[2 * l].xyz, nodeBounds[2 * l + 1].xyz);
+            float dr = pointAABBDistSq(p, nodeBounds[2 * r].xyz, nodeBounds[2 * r + 1].xyz);
+            if (dl <= bestSq && dr <= bestSq) {
+                if (dl < dr) { stack[sp++] = r; stack[sp++] = l; }
+                else         { stack[sp++] = l; stack[sp++] = r; }
+            } else if (dl <= bestSq) {
+                stack[sp++] = l;
+            } else if (dr <= bestSq) {
+                stack[sp++] = r;
+            }
+        }
+    }
+    return sqrt(bestSq);
+}
+
+void evalSingleBodyBVH(int root, vec3 p, float bandMM, out bool inside, out float phi) {
+    if (root < 0) {
+        inside = false;
+        phi = bandMM;
+        return;
+    }
+    bool r0 = (countRayHitsBVH(root, p, vec3(1.0, 1.37e-5, 2.19e-5)) & 1) == 1;
+    bool r1 = (countRayHitsBVH(root, p, vec3(2.11e-5, 1.0, 1.53e-5)) & 1) == 1;
+    if (r0 == r1) {
+        inside = r0;
+    } else {
+        inside = (countRayHitsBVH(root, p, vec3(1.71e-5, 2.41e-5, 1.0)) & 1) == 1;
+    }
+    float d = unsignedDistBVH(root, p, bandMM);
+    phi = inside ? -d : d;
+}
+
+void evalRoleBVHUnion(int startIdx, int count, vec3 p, float bandMM, out bool insideAny, out float bestPhi) {
+    insideAny = false;
+    bestPhi = bandMM;
+    for (int k = 0; k < count; k++) {
+        bool inBody;
+        float bodyPhi;
+        evalSingleBodyBVH(roleRoots[startIdx + k], p, bandMM, inBody, bodyPhi);
+        if (inBody) insideAny = true;
+        bestPhi = min(bestPhi, bodyPhi);
+    }
+}
+
+void main() {
+    uint brickIdx = gl_WorkGroupID.x;
+    if (brickIdx >= pc.numBricks) return;
+
+    uint localSlot = uint((gl_LocalInvocationID.z * 8u + gl_LocalInvocationID.y) * 8u + gl_LocalInvocationID.x);
+    if (localSlot == 0u) {
+        sHasRelevant = 0u;
+    }
+    barrier();
+
+    ivec3 bc = brickCoords[brickIdx].xyz;
+    ivec3 loc = ivec3(gl_LocalInvocationID);
+    ivec3 v = bc * 8 + loc;
+    float pitch = pc.originAndPitch.w;
+    vec3 p = pc.originAndPitch.xyz + (vec3(v) + vec3(0.5)) * pitch;
+    float band = pc.bandMM;
+    bool hasStarters = pc.hasStarters != 0u;
+    bool keepObstacles = pc.keepObstacles != 0u;
+
+    bool inObs;
+    float obsPhi;
+    evalRoleBVHUnion(pc.roleStarts.y, pc.roleCounts.y, p, band, inObs, obsPhi);
+
+    uint flag = 0u;
+    float phi = band;
+
+    if (inObs) {
+        flag = 3u;
+        phi = -obsPhi;
+    } else {
+        bool inPres;
+        float presPhi;
+        evalRoleBVHUnion(pc.roleStarts.x, pc.roleCounts.x, p, band, inPres, presPhi);
+        if (inPres) {
+            flag = 2u;
+            phi = max(presPhi, -obsPhi);
+        } else if (hasStarters) {
+            bool inStart;
+            float startPhi;
+            evalRoleBVHUnion(pc.roleStarts.z, pc.roleCounts.z, p, band, inStart, startPhi);
+            float solidPhi = max(min(presPhi, startPhi), -obsPhi);
+            if (inStart) {
+                flag = 4u;
+                phi = solidPhi;
+            } else {
+                flag = 0u;
+                phi = solidPhi;
+            }
+        } else {
+            flag = 1u;
+            phi = -min(obsPhi, band);
+        }
+    }
+
+    bool isSolid = (flag == 1u || flag == 2u || flag == 4u);
+    if (isSolid || (keepObstacles && flag != 0u)) {
+        atomicOr(sHasRelevant, 1u);
+    }
+    barrier();
+
+    if (sHasRelevant == 0u) return;
+
+    if (localSlot == 0u) {
+        sOutSlot = atomicAdd(activeCount, 1u);
+        outCoords[sOutSlot] = ivec4(bc, int(brickIdx));
+    }
+    barrier();
+
+    uint outIdx = sOutSlot * 512u + localSlot;
+    outFlags[outIdx] = flag;
+    outPhi[outIdx] = phi;
+}

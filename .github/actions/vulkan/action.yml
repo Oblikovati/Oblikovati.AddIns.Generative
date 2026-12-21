@@ -26,7 +26,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+        sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-validationlayers
         icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
         if [ -z "$icd" ]; then
           echo "vulkan: no lvp_icd*.json found under /usr/share/vulkan/icd.d" >&2

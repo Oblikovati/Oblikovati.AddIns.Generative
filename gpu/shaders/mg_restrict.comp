@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* mg_restrict.comp (M2-F10 #10): Race-free CSR gather restriction from fine grid
+ * residual r_fine to coarse grid r_coarse = P_coarse (R * r_fine) using packed
+ * uint8 weights (scale = 240) and sparse constrained-node projector table. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer RowPtrBuf    { int rowPtr[]; };
+layout(std430, set = 0, binding = 1) readonly buffer FineIdsBuf   { int fineIds[]; };
+layout(std430, set = 0, binding = 2) readonly buffer FineWtsBuf   { uint packedFineWts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjCoarse   { uint projWords[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ResFineBuf   { float resFine[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer ResCoarse   { float resCoarse[]; };
+
+layout(push_constant) uniform Push {
+    uint numCoarseNodes;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    int off = int(projWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
+    return vec3(
+        uintBitsToFloat(projWords[b + 0u]) * v.x + uintBitsToFloat(projWords[b + 1u]) * v.y + uintBitsToFloat(projWords[b + 2u]) * v.z,
+        uintBitsToFloat(projWords[b + 3u]) * v.x + uintBitsToFloat(projWords[b + 4u]) * v.y + uintBitsToFloat(projWords[b + 5u]) * v.z,
+        uintBitsToFloat(projWords[b + 6u]) * v.x + uintBitsToFloat(projWords[b + 7u]) * v.y + uintBitsToFloat(projWords[b + 8u]) * v.z
+    );
+}
+
+float unpackWeight240(uint idx) {
+    uint word = packedFineWts[idx >> 2u];
+    uint byteVal = (word >> ((idx & 3u) * 8u)) & 0xFFu;
+    return float(byteVal) * (1.0 / 240.0);
+}
+
+void main() {
+    uint cid = gl_GlobalInvocationID.x;
+    if (cid >= pc.numCoarseNodes) return;
+
+    int start = rowPtr[cid];
+    int end = rowPtr[cid + 1u];
+    vec3 acc = vec3(0.0);
+    for (int k = start; k < end; k++) {
+        uint fn = uint(fineIds[k]);
+        float w = unpackWeight240(uint(k));
+        uint fb = 3u * fn;
+        acc += w * vec3(resFine[fb], resFine[fb + 1u], resFine[fb + 2u]);
+    }
+    vec3 outV = applyProj(cid, acc);
+    uint cb = 3u * cid;
+    resCoarse[cb + 0u] = outV.x;
+    resCoarse[cb + 1u] = outV.y;
+    resCoarse[cb + 2u] = outV.z;
+}

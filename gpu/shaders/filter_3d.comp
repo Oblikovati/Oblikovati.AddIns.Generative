@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* filter_3d.comp (M2-F10 #10): Matrix-free sparse-brick 3D conic density filter
+ * over the 8x8x8 brick page table with full 32-bit voxel coordinates (ivec4):
+ *   mode == 2 (init):    rowSums[i] = sum_j max(0, rMinRatio - ||v_i - v_j||)
+ *   mode == 0 (forward): dst[i]     = (sum_j w_ij * src[j]) / rowSums[i]
+ *   mode == 1 (adjoint): dst[i]     = sum_j (w_ij / rowSums[j]) * src[j] */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer PageTableBuf { int pageTable[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BrickElemBuf { int brickElems[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ElemVoxelBuf { ivec4 elemVoxels[]; };
+layout(std430, set = 0, binding = 3) buffer RowSumsBuf            { float rowSums[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SrcBuf       { float src[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer DstBuf      { float dst[]; };
+
+layout(push_constant) uniform Push {
+    uint numElems;
+    uint mode;
+    int radiusVox;
+    float rMinRatio;
+    ivec4 brickDims; /* xyz = brickDims */
+} pc;
+
+int lookupElemAt(int vx, int vy, int vz) {
+    if (vx < 0 || vy < 0 || vz < 0) return -1;
+    int bx = vx >> 3;
+    int by = vy >> 3;
+    int bz = vz >> 3;
+    if (bx >= pc.brickDims.x || by >= pc.brickDims.y || bz >= pc.brickDims.z) return -1;
+    int bId = pageTable[(bz * pc.brickDims.y + by) * pc.brickDims.x + bx];
+    if (bId < 0) return -1;
+    int slot = (((vz & 7) << 3) | (vy & 7)) << 3 | (vx & 7);
+    return brickElems[bId * 512 + slot];
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.numElems) return;
+
+    ivec3 vCoord = elemVoxels[i].xyz;
+    int vx = vCoord.x;
+    int vy = vCoord.y;
+    int vz = vCoord.z;
+
+    int rad = pc.radiusVox;
+    float rMin = pc.rMinRatio;
+    float acc = 0.0;
+
+    for (int dz = -rad; dz <= rad; dz++) {
+        for (int dy = -rad; dy <= rad; dy++) {
+            for (int dx = -rad; dx <= rad; dx++) {
+                float dist = sqrt(float(dx * dx + dy * dy + dz * dz));
+                float w = rMin - dist;
+                if (w <= 0.0) continue;
+                int j = lookupElemAt(vx + dx, vy + dy, vz + dz);
+                if (j < 0) continue;
+                if (pc.mode == 2u) {
+                    acc += w;
+                } else if (pc.mode == 0u) {
+                    acc += w * src[j];
+                } else {
+                    acc += (w / rowSums[j]) * src[j];
+                }
+            }
+        }
+    }
+
+    if (pc.mode == 2u) {
+        rowSums[i] = max(acc, 1e-12);
+    } else if (pc.mode == 0u) {
+        dst[i] = acc / rowSums[i];
+    } else {
+        dst[i] = acc;
+    }
+}

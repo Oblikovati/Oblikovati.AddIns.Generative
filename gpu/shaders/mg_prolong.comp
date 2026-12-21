@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* mg_prolong.comp (M2-F10 #10): CSR trilinear prolongation from coarse error
+ * e_coarse onto fine grid solution x_fine <- P_fine (x_fine + P_trilinear * e_coarse)
+ * using packed uint8 weights (scale = 240) and sparse projector table (<900 MB at 12M DOFs). */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ProlRowPtrBuf    { int rowPtr[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ProlCoarseIdsBuf { int coarseIds[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ProlPackedWtsBuf { uint packedWts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjFineBuf      { uint projWords[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ErrCoarseBuf     { float errCoarse[]; };
+layout(std430, set = 0, binding = 5) buffer XFineBuf                  { float xFine[]; };
+
+layout(push_constant) uniform Push {
+    uint numFineNodes;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    int off = int(projWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
+    return vec3(
+        uintBitsToFloat(projWords[b + 0u]) * v.x + uintBitsToFloat(projWords[b + 1u]) * v.y + uintBitsToFloat(projWords[b + 2u]) * v.z,
+        uintBitsToFloat(projWords[b + 3u]) * v.x + uintBitsToFloat(projWords[b + 4u]) * v.y + uintBitsToFloat(projWords[b + 5u]) * v.z,
+        uintBitsToFloat(projWords[b + 6u]) * v.x + uintBitsToFloat(projWords[b + 7u]) * v.y + uintBitsToFloat(projWords[b + 8u]) * v.z
+    );
+}
+
+float unpackWeight240(uint idx) {
+    uint word = packedWts[idx >> 2u];
+    uint byteVal = (word >> ((idx & 3u) * 8u)) & 0xFFu;
+    return float(byteVal) * (1.0 / 240.0);
+}
+
+void main() {
+    uint fn = gl_GlobalInvocationID.x;
+    if (fn >= pc.numFineNodes) return;
+
+    int start = rowPtr[fn];
+    int end = rowPtr[fn + 1u];
+    vec3 delta = vec3(0.0);
+    for (int k = start; k < end; k++) {
+        uint cb = 3u * uint(coarseIds[k]);
+        float w = unpackWeight240(uint(k));
+        delta += w * vec3(errCoarse[cb], errCoarse[cb + 1u], errCoarse[cb + 2u]);
+    }
+    uint fb = 3u * fn;
+    vec3 cur = vec3(xFine[fb], xFine[fb + 1u], xFine[fb + 2u]);
+    vec3 upd = applyProj(fn, cur + delta);
+    xFine[fb + 0u] = upd.x;
+    xFine[fb + 1u] = upd.y;
+    xFine[fb + 2u] = upd.z;
+}

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* cg_axpy_dot.comp (M2-F10 #10): Vector update + subgroup-reduced dot product kernel.
+ * Workgroup partial sums are read back and accumulated in float64 across workgroups
+ * on the host to prevent high-contrast (E_min/E_0 = 1e-6) CG breakdown.
+ *
+ * Modes:
+ *   mode == 0: Dot only: partial[wg] = sum(x_i * y_i)
+ *   mode == 1: AXPY + norm2(y): y_i += alpha * x_i; partial[wg] = sum(y_i * y_i)
+ *   mode == 2: XPAY: y_i = x_i + beta * y_i
+ *   mode == 3: Copy: y_i = x_i */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer VecXBuf       { float xVec[]; };
+layout(std430, set = 0, binding = 1) buffer VecYBuf                { float yVec[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer PartialsBuf  { float partials[]; };
+
+layout(push_constant) uniform Push {
+    uint count;
+    uint mode;
+    float scalar;
+} pc;
+
+shared float sgSums[64];
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    float term = 0.0;
+
+    if (gid < pc.count) {
+        if (pc.mode == 0u) {
+            term = xVec[gid] * yVec[gid];
+        } else if (pc.mode == 1u) {
+            float yn = yVec[gid] + pc.scalar * xVec[gid];
+            yVec[gid] = yn;
+            term = yn * yn;
+        } else if (pc.mode == 2u) {
+            yVec[gid] = xVec[gid] + pc.scalar * yVec[gid];
+        } else if (pc.mode == 3u) {
+            yVec[gid] = xVec[gid];
+        }
+    }
+
+    if (pc.mode <= 1u) {
+        float subSum = subgroupAdd(term);
+        if (subgroupElect()) {
+            sgSums[gl_SubgroupID] = subSum;
+        }
+        barrier();
+        if (gl_LocalInvocationIndex == 0u) {
+            float total = 0.0;
+            for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                total += sgSums[s];
+            }
+            partials[gl_WorkGroupID.x] = total;
+        }
+    }
+}

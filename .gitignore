@@ -36,3 +36,5 @@ go.work.sum
 # Build outputs and vendored C ABI header
 build/
 include/
+__pycache__/
+*.py[cod]
