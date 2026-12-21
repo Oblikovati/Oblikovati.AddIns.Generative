@@ -59,11 +59,11 @@ test-gpu: sync-header shaders ## Run Vulkan compute tests against the active loc
 		echo "test-gpu: no GPU packages enabled yet (M2-F06)"; \
 	fi
 
-shaders: ## Compile gpu/shaders/*.comp to SPIR-V (no-op if glslangValidator or shaders absent)
+shaders: ## Compile gpu/shaders/*.comp to Vulkan 1.3 SPIR-V (no-op if glslangValidator or shaders absent)
 	@if command -v glslangValidator >/dev/null 2>&1; then \
 		for f in gpu/shaders/*.comp; do \
 			[ -e "$$f" ] || continue; \
-			glslangValidator -V "$$f" -o "$$f.spv"; \
+			glslangValidator -V --target-env vulkan1.3 "$$f" -o "$$f.spv"; \
 		done; \
 	else \
 		echo "shaders: glslangValidator not found, skipping (compiled .spv files are committed)"; \
@@ -89,7 +89,7 @@ ci-gpu: sync-header shaders ## Run Vulkan compute tests against Mesa lavapipe
 
 ci-build: build build-wasm ## Build both native c-shared and browser WASM artifacts
 
-ci-local: ci-spdx ci-lint ci-test ci-race ci-build ## Run the full local CI gate
+ci-local: ci-spdx ci-lint ci-test ci-race ci-gpu ci-build ## Run the full local CI gate
 
 clean: ## Remove build artifacts and vendored C ABI header
 	rm -rf $(OUT) include
