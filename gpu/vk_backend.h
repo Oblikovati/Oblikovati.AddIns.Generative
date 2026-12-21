@@ -41,6 +41,9 @@ typedef struct {
 VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, char **errOut);
 void vkgen_destroy(VkGenDevice *dev);
 int32_t vkgen_validation_errors(const VkGenDevice *dev);
+uint64_t vkgen_live_vram_bytes(const VkGenDevice *dev);
+uint64_t vkgen_peak_vram_bytes(const VkGenDevice *dev);
+void vkgen_trim_idle_buffers(VkGenDevice *dev);
 int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut);
 int32_t vkgen_free_buffer(VkGenDevice *dev, int32_t bufferId, char **errOut);
 int32_t vkgen_zero_buffer(VkGenDevice *dev, int32_t bufferId, uint64_t byteSize, char **errOut);

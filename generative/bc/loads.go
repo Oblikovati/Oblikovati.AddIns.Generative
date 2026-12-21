@@ -93,22 +93,23 @@ func (a *AssembledLoadCase) TotalForces(grid *voxel.BrickGrid, elemDensities []f
 	if len(a.Gravity) == 0 {
 		return rhs
 	}
-	elems := grid.Levels[0].ElemNodes
-	for eIdx, corners := range elems {
+	totalPerRho := a.ElementGravityDerivative()
+	for eIdx, corners := range grid.Levels[0].ElemNodes {
 		rho := 1.0
 		if eIdx < len(elemDensities) {
 			rho = elemDensities[eIdx]
 		}
-		for _, g := range a.Gravity {
-			fn := scaleVec(g.ForcePerRho, rho*0.125)
-			for _, nid := range corners {
-				rhs[3*int(nid)+0] += fn[0]
-				rhs[3*int(nid)+1] += fn[1]
-				rhs[3*int(nid)+2] += fn[2]
-			}
-		}
+		addElementCornerForce(rhs, corners, voxel.Scale3(totalPerRho, rho*0.125))
 	}
 	return rhs
+}
+
+func addElementCornerForce(rhs []float64, corners [8]int32, fn [3]float64) {
+	for _, nid := range corners {
+		rhs[3*int(nid)+0] += fn[0]
+		rhs[3*int(nid)+1] += fn[1]
+		rhs[3*int(nid)+2] += fn[2]
+	}
 }
 
 // ElementGravityDerivative returns df_e / d(rho_tilde_e) (total Newtons on one element,
@@ -118,7 +119,7 @@ func (a *AssembledLoadCase) TotalForces(grid *voxel.BrickGrid, elemDensities []f
 func (a *AssembledLoadCase) ElementGravityDerivative() [3]float64 {
 	var sum [3]float64
 	for _, g := range a.Gravity {
-		sum = addVec(sum, g.ForcePerRho)
+		sum = voxel.Add3(sum, g.ForcePerRho)
 	}
 	return sum
 }
@@ -129,8 +130,8 @@ func (a *AssembledLoadCase) ElementGravityDerivative() [3]float64 {
 func CheckEquilibrium(grid *voxel.BrickGrid, rhs []float64, refMM [3]float64) (netForceN, netMomentNMM [3]float64) {
 	for i, pt := range grid.NodeCoords {
 		fi := [3]float64{rhs[3*i], rhs[3*i+1], rhs[3*i+2]}
-		netForceN = addVec(netForceN, fi)
-		netMomentNMM = addVec(netMomentNMM, crossVec(subVec(pt, refMM), fi))
+		netForceN = voxel.Add3(netForceN, fi)
+		netMomentNMM = voxel.Add3(netMomentNMM, voxel.Cross3Vec(voxel.Sub3(pt, refMM), fi))
 	}
 	return netForceN, netMomentNMM
 }
@@ -173,7 +174,7 @@ func appendGravityLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, ld model.S
 	volM3 := pitchM * pitchM * pitchM
 	massKg := densityKgM3 * volM3
 	dst.Gravity = append(dst.Gravity, GravityTerm{
-		AccelMMS2: dir, DensityKgM3: densityKgM3, ElemMassKg: massKg, ForcePerRho: scaleVec(dir, massKg*1e-3),
+		AccelMMS2: dir, DensityKgM3: densityKgM3, ElemMassKg: massKg, ForcePerRho: voxel.Scale3(dir, massKg*1e-3),
 	})
 	return nil
 }

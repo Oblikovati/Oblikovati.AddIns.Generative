@@ -77,6 +77,7 @@ func (e *Engine) onEnvironmentChanged(raw []byte) {
 func (e *Engine) onDockableWindowChanged(raw []byte) {
 	var ev wire.DockableWindowChangedEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode dockable window event failed", "err", err)
 		return
 	}
 	e.mu.Lock()
@@ -201,6 +202,7 @@ func (e *Engine) onPanelReferencesChanged(raw []byte) {
 func (e *Engine) onTaskPanelClosed(raw []byte) {
 	var ev wire.TaskPanelClosedEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode task panel close event failed", "err", err)
 		return
 	}
 	if !ev.Accepted {
@@ -328,6 +330,7 @@ func (e *Engine) applySymmetryDraft(st *model.Study, draft symmetryDraft) {
 func (e *Engine) onPanelValueChanged(raw []byte) {
 	var ev wire.PanelValueChangedEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode panel value event failed", "err", err)
 		return
 	}
 	if e.handleStringPanelControl(ev) {

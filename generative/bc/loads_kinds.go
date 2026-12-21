@@ -15,21 +15,21 @@ func rawLoadVector(dir types.Vector, mag float64) [3]float64 {
 	if mag == 0 {
 		return v
 	}
-	if norm3(v) <= 1e-15 {
+	if voxel.Norm3(v) <= 1e-15 {
 		return [3]float64{0, 0, -mag}
 	}
-	return scaleVec(normalize3(v), mag)
+	return voxel.Scale3(normalize3(v), mag)
 }
 
 func targetCentroidAndArea(grid *voxel.BrickGrid, targets []faceNodeMatch) ([3]float64, float64) {
 	var c [3]float64
 	var area float64
 	for _, t := range targets {
-		c = addVec(c, scaleVec(grid.NodeCoords[t.nodeID], t.area))
+		c = voxel.Add3(c, voxel.Scale3(grid.NodeCoords[t.nodeID], t.area))
 		area += t.area
 	}
 	if area > 0 {
-		c = scaleVec(c, 1.0/area)
+		c = voxel.Scale3(c, 1.0/area)
 	}
 	return c, area
 }
@@ -41,27 +41,27 @@ func addNodalForce(dst *AssembledLoadCase, nodeID int32, f [3]float64) {
 }
 
 func recordAnalyticExpected(dst *AssembledLoadCase, forceN, momentAboutOriginNMM [3]float64) {
-	dst.AppliedForceN = addVec(dst.AppliedForceN, forceN)
+	dst.AppliedForceN = voxel.Add3(dst.AppliedForceN, forceN)
 	// Shift moment from origin to dst.MomentRefMM: M_ref = M_0 - MomentRefMM x F.
-	shifted := subVec(momentAboutOriginNMM, crossVec(dst.MomentRefMM, forceN))
-	dst.AppliedMomNMM = addVec(dst.AppliedMomNMM, shifted)
+	shifted := voxel.Sub3(momentAboutOriginNMM, voxel.Cross3Vec(dst.MomentRefMM, forceN))
+	dst.AppliedMomNMM = voxel.Add3(dst.AppliedMomNMM, shifted)
 }
 
 func surfaceSampleCentroid(samples []voxel.FaceSample) [3]float64 {
 	var c [3]float64
 	var area float64
 	for _, s := range samples {
-		c = addVec(c, scaleVec(s.CentroidMM, s.AreaMM2))
+		c = voxel.Add3(c, voxel.Scale3(s.CentroidMM, s.AreaMM2))
 		area += s.AreaMM2
 	}
 	if area > 0 {
-		return scaleVec(c, 1.0/area)
+		return voxel.Scale3(c, 1.0/area)
 	}
 	return [3]float64{}
 }
 
 func recordSampledArrows(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, dir [3]float64, mag float64, kind model.LoadKind) {
-	if norm3(dir) <= 1e-15 || len(targets) == 0 {
+	if voxel.Norm3(dir) <= 1e-15 || len(targets) == 0 {
 		return
 	}
 	u := normalize3(dir)
@@ -81,13 +81,13 @@ func applyForceLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []fac
 		return
 	}
 	for _, t := range targets {
-		addNodalForce(dst, t.nodeID, scaleVec(totalF, t.area/totalArea))
+		addNodalForce(dst, t.nodeID, voxel.Scale3(totalF, t.area/totalArea))
 	}
 	xcSurf := surfaceSampleCentroid(samples)
-	if couple := crossVec(subVec(xcSurf, xcNode), totalF); norm3(couple) > 1e-13 {
+	if couple := voxel.Cross3Vec(voxel.Sub3(xcSurf, xcNode), totalF); voxel.Norm3(couple) > 1e-13 {
 		distributeExactTorqueCouple(dst, grid, targets, couple)
 	}
-	recordAnalyticExpected(dst, totalF, crossVec(xcSurf, totalF))
+	recordAnalyticExpected(dst, totalF, voxel.Cross3Vec(xcSurf, totalF))
 	recordSampledArrows(dst, grid, targets, totalF, ld.Magnitude, ld.Kind)
 }
 
@@ -98,13 +98,13 @@ func applyPressureLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []
 	pMPa := ld.Magnitude
 	var avgDir [3]float64
 	for i, t := range targets {
-		fi := scaleVec(normals[i], -pMPa*t.area)
+		fi := voxel.Scale3(normals[i], -pMPa*t.area)
 		addNodalForce(dst, t.nodeID, fi)
-		avgDir = addVec(avgDir, fi)
+		avgDir = voxel.Add3(avgDir, fi)
 	}
 	analyticF, analyticM := integrateAnalyticSurfacePressure(ld.BodyID, ld.FaceKey, samples, pMPa, eval)
 	recordAnalyticExpected(dst, analyticF, analyticM)
-	recordSampledArrows(dst, grid, targets, avgDir, norm3(analyticF), ld.Kind)
+	recordSampledArrows(dst, grid, targets, avgDir, voxel.Norm3(analyticF), ld.Kind)
 }
 
 func integrateAnalyticSurfacePressure(bodyID, faceKey string, samples []voxel.FaceSample, pMPa float64, eval NormalEvaluator) ([3]float64, [3]float64) {
@@ -112,12 +112,12 @@ func integrateAnalyticSurfacePressure(bodyID, faceKey string, samples []voxel.Fa
 	var fSum, mSum [3]float64
 	for i, s := range samples {
 		n := s.Normal
-		if i < len(evalNorms) && norm3(evalNorms[i]) > 0.5 {
+		if i < len(evalNorms) && voxel.Norm3(evalNorms[i]) > 0.5 {
 			n = evalNorms[i]
 		}
-		df := scaleVec(n, -pMPa*s.AreaMM2)
-		fSum = addVec(fSum, df)
-		mSum = addVec(mSum, crossVec(s.CentroidMM, df))
+		df := voxel.Scale3(n, -pMPa*s.AreaMM2)
+		fSum = voxel.Add3(fSum, df)
+		mSum = voxel.Add3(mSum, voxel.Cross3Vec(s.CentroidMM, df))
 	}
 	return fSum, mSum
 }
@@ -148,20 +148,25 @@ func distributeExactTorqueCouple(dst *AssembledLoadCase, grid *voxel.BrickGrid, 
 	xc, _ := targetCentroidAndArea(grid, targets)
 	var inertia [3][3]float64
 	for _, t := range targets {
-		r := subVec(grid.NodeCoords[t.nodeID], xc)
-		r2 := dotVec(r, r)
-		for a := range 3 {
-			inertia[a][a] += t.area * r2
-			for b := range 3 {
-				inertia[a][b] -= t.area * r[a] * r[b]
-			}
-		}
+		r := voxel.Sub3(grid.NodeCoords[t.nodeID], xc)
+		addSphericalInertia(&inertia, r, t.area)
 	}
 	omega := solveSym3(inertia, torqueNMM)
 	for _, t := range targets {
-		r := subVec(grid.NodeCoords[t.nodeID], xc)
-		fi := scaleVec(crossVec(omega, r), t.area)
+		r := voxel.Sub3(grid.NodeCoords[t.nodeID], xc)
+		fi := voxel.Scale3(voxel.Cross3Vec(omega, r), t.area)
 		addNodalForce(dst, t.nodeID, fi)
+	}
+}
+
+func addSphericalInertia(inertia *[3][3]float64, r [3]float64, area float64) {
+	r2 := voxel.Dot3(r, r)
+	for ab := range 9 {
+		a, b := ab/3, ab%3
+		if a == b {
+			inertia[a][a] += area * r2
+		}
+		inertia[a][b] -= area * r[a] * r[b]
 	}
 }
 
@@ -178,13 +183,13 @@ type bearingTraction struct {
 
 func applyBearingLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, ld model.StructuralLoad, eval NormalEvaluator) {
 	appliedF := rawLoadVector(ld.Direction, ld.Magnitude)
-	fMag := norm3(appliedF)
+	fMag := voxel.Norm3(appliedF)
 	if fMag <= 1e-15 {
 		return
 	}
-	fUnit := scaleVec(appliedF, 1.0/fMag)
+	fUnit := voxel.Scale3(appliedF, 1.0/fMag)
 	rawF, rawSum, activeArea := computeRawBearingTractions(targets, resolveTargetNormals(grid, ld.BodyID, ld.FaceKey, targets, eval), fUnit)
-	proj := dotVec(rawSum, fUnit)
+	proj := voxel.Dot3(rawSum, fUnit)
 	if proj <= 1e-12 {
 		applyForceLoad(dst, grid, targets, samples, ld)
 		return
@@ -195,8 +200,8 @@ func applyBearingLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []f
 
 func finishBearingAssembly(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, bt bearingTraction, ld model.StructuralLoad) {
 	gotMom := distributeNormalizedBearing(dst, grid, targets, bt)
-	wantMom := crossVec(surfaceSampleCentroid(samples), bt.appliedF)
-	if couple := subVec(wantMom, gotMom); norm3(couple) > 1e-13 {
+	wantMom := voxel.Cross3Vec(surfaceSampleCentroid(samples), bt.appliedF)
+	if couple := voxel.Sub3(wantMom, gotMom); voxel.Norm3(couple) > 1e-13 {
 		distributeExactTorqueCouple(dst, grid, targets, couple)
 	}
 	recordAnalyticExpected(dst, bt.appliedF, wantMom)
@@ -204,14 +209,14 @@ func finishBearingAssembly(dst *AssembledLoadCase, grid *voxel.BrickGrid, target
 }
 
 func distributeNormalizedBearing(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, bt bearingTraction) [3]float64 {
-	drift := subVec(bt.appliedF, scaleVec(bt.rawSum, bt.scale))
+	drift := voxel.Sub3(bt.appliedF, voxel.Scale3(bt.rawSum, bt.scale))
 	invArea := 1.0 / math.Max(bt.activeArea, 1e-12)
 	var mom [3]float64
 	for i, t := range targets {
-		if norm3(bt.rawF[i]) > 0 {
-			fi := addVec(scaleVec(bt.rawF[i], bt.scale), scaleVec(drift, t.area*invArea))
+		if voxel.Norm3(bt.rawF[i]) > 0 {
+			fi := voxel.Add3(voxel.Scale3(bt.rawF[i], bt.scale), voxel.Scale3(drift, t.area*invArea))
 			addNodalForce(dst, t.nodeID, fi)
-			mom = addVec(mom, crossVec(grid.NodeCoords[t.nodeID], fi))
+			mom = voxel.Add3(mom, voxel.Cross3Vec(grid.NodeCoords[t.nodeID], fi))
 		}
 	}
 	return mom
@@ -222,10 +227,10 @@ func computeRawBearingTractions(targets []faceNodeMatch, normals [][3]float64, f
 	var sum [3]float64
 	var activeArea float64
 	for i, t := range targets {
-		inward := scaleVec(normals[i], -1.0)
-		if cosTheta := dotVec(inward, fUnit); cosTheta > 0 {
-			rawF[i] = scaleVec(inward, t.area*cosTheta)
-			sum = addVec(sum, rawF[i])
+		inward := voxel.Scale3(normals[i], -1.0)
+		if cosTheta := voxel.Dot3(inward, fUnit); cosTheta > 0 {
+			rawF[i] = voxel.Scale3(inward, t.area*cosTheta)
+			sum = voxel.Add3(sum, rawF[i])
 			activeArea += t.area
 		}
 	}
@@ -241,13 +246,13 @@ func applyRemoteForceLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets
 		return
 	}
 	for _, t := range targets {
-		addNodalForce(dst, t.nodeID, scaleVec(totalF, t.area/totalArea))
+		addNodalForce(dst, t.nodeID, voxel.Scale3(totalF, t.area/totalArea))
 	}
 	xr := [3]float64{ld.RemotePointMM.X, ld.RemotePointMM.Y, ld.RemotePointMM.Z}
-	coupleNMM := crossVec(subVec(xr, xc), totalF)
-	if norm3(coupleNMM) > 1e-12 {
+	coupleNMM := voxel.Cross3Vec(voxel.Sub3(xr, xc), totalF)
+	if voxel.Norm3(coupleNMM) > 1e-12 {
 		distributeExactTorqueCouple(dst, grid, targets, coupleNMM)
 	}
-	recordAnalyticExpected(dst, totalF, crossVec(xr, totalF))
+	recordAnalyticExpected(dst, totalF, voxel.Cross3Vec(xr, totalF))
 	recordSampledArrows(dst, grid, targets, totalF, ld.Magnitude, ld.Kind)
 }

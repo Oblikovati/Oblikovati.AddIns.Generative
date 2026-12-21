@@ -278,6 +278,32 @@ func (g *BrickGrid) VoxelCenterMM(vx, vy, vz int) [3]float64 {
 	}
 }
 
+// ForEachSolidVoxel visits every active solid H8 voxel in canonical element order,
+// passing its 0-based active element index, global voxel coordinates (vx, vy, vz), and flag.
+//
+//	grid.ForEachSolidVoxel(func(elemIdx, vx, vy, vz int, flag voxel.VoxelFlag) {})
+func (g *BrickGrid) ForEachSolidVoxel(visit func(elemIdx, vx, vy, vz int, flag VoxelFlag)) {
+	elemIdx := 0
+	for bi := range g.Bricks {
+		elemIdx = visitBrickSolidVoxels(&g.Bricks[bi], elemIdx, visit)
+	}
+}
+
+func visitBrickSolidVoxels(b *Brick, elemIdx int, visit func(elemIdx, vx, vy, vz int, flag VoxelFlag)) int {
+	bc := b.Coord
+	for slot, f := range b.Flags {
+		if !IsSolidElement(f) {
+			continue
+		}
+		vx := bc.BX*BrickEdge + slot%BrickEdge
+		vy := bc.BY*BrickEdge + (slot/BrickEdge)%BrickEdge
+		vz := bc.BZ*BrickEdge + slot/(BrickEdge*BrickEdge)
+		visit(elemIdx, vx, vy, vz, f)
+		elemIdx++
+	}
+	return elemIdx
+}
+
 func (g *BrickGrid) pageOffset(c BrickCoord) int {
 	return (c.BZ*g.BrickDims[1]+c.BY)*g.BrickDims[0] + c.BX
 }

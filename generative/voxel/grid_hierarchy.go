@@ -56,15 +56,13 @@ func buildRoleBVHs(meshes []*WeldedMesh) roleBVHSet {
 
 func classifyAllCandidateBricksCPU(origin [3]float64, pitch, band float64, dims [3]int, set roleBVHSet, exactEnv, keepObstacle bool) []ClassifiedBrick {
 	strictVoidOutside := len(set.starters) > 0 || exactEnv
+	nx, ny, total := dims[0], dims[1], dims[0]*dims[1]*dims[2]
 	var out []ClassifiedBrick
-	for bz := range dims[2] {
-		for by := range dims[1] {
-			for bx := range dims[0] {
-				cb := classifySingleBrickCPU(origin, pitch, band, BrickCoord{bx, by, bz}, set, strictVoidOutside)
-				if brickHasActiveVoxels(cb.Flags) || (keepObstacle && brickHasNonVoidVoxels(cb.Flags)) {
-					out = append(out, cb)
-				}
-			}
+	for idx := range total {
+		bc := BrickCoord{BX: idx % nx, BY: (idx / nx) % ny, BZ: idx / (nx * ny)}
+		cb := classifySingleBrickCPU(origin, pitch, band, bc, set, strictVoidOutside)
+		if brickHasActiveVoxels(cb.Flags) || (keepObstacle && brickHasNonVoidVoxels(cb.Flags)) {
+			out = append(out, cb)
 		}
 	}
 	return out
@@ -153,14 +151,9 @@ func compareBrickCoord(a, b BrickCoord) bool {
 func (g *BrickGrid) linkBrickHalos() {
 	for i := range g.Bricks {
 		c := g.Bricks[i].Coord
-		slot := 0
-		for dz := -1; dz <= 1; dz++ {
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					g.Bricks[i].Neighbors[slot] = g.neighborBrickIndex(c.BX+dx, c.BY+dy, c.BZ+dz)
-					slot++
-				}
-			}
+		for slot := range 27 {
+			dx, dy, dz := slot%3-1, (slot/3)%3-1, slot/9-1
+			g.Bricks[i].Neighbors[slot] = g.neighborBrickIndex(c.BX+dx, c.BY+dy, c.BZ+dz)
 		}
 	}
 }
@@ -237,17 +230,15 @@ func (g *BrickGrid) applyPlanarSymmetry(sp model.SymmetryPlane) {
 }
 
 func (g *BrickGrid) sweepSymmetryBricks(snap symmetrySnapshot, orig, norm [3]float64) []ClassifiedBrick {
+	nx, ny := g.BrickDims[0], g.BrickDims[1]
+	total := nx * ny * g.BrickDims[2]
 	var promoted []ClassifiedBrick
-	for bz := range g.BrickDims[2] {
-		for by := range g.BrickDims[1] {
-			for bx := range g.BrickDims[0] {
-				bc := BrickCoord{bx, by, bz}
-				if b := g.BrickAt(bc); b != nil {
-					g.symmetrizeExistingBrick(snap, b.Index, bc, orig, norm)
-				} else if cb, ok := g.symmetrizePrunedBrick(snap, bc, orig, norm); ok {
-					promoted = append(promoted, cb)
-				}
-			}
+	for idx := range total {
+		bc := BrickCoord{BX: idx % nx, BY: (idx / nx) % ny, BZ: idx / (nx * ny)}
+		if b := g.BrickAt(bc); b != nil {
+			g.symmetrizeExistingBrick(snap, b.Index, bc, orig, norm)
+		} else if cb, ok := g.symmetrizePrunedBrick(snap, bc, orig, norm); ok {
+			promoted = append(promoted, cb)
 		}
 	}
 	return promoted

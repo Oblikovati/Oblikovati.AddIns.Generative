@@ -121,15 +121,19 @@ func accumulateCaseSensitivity(buf *simpBuffers, k0 *Stiffness24, elems [][8]int
 	for eIdx, corners := range elems {
 		sens := -buf.dEdPhys[eIdx] * ElementStrainEnergy(k0, corners, u)
 		if hasGrav {
-			var uDotDf float64
-			for _, nid := range corners {
-				b := 3 * int(nid)
-				uDotDf += 0.125 * (u[b]*dfGrav[0] + u[b+1]*dfGrav[1] + u[b+2]*dfGrav[2])
-			}
-			sens += 2.0 * uDotDf
+			sens += 2.0 * elemGravityWork(corners, u, dfGrav)
 		}
 		buf.dc[eIdx] += sens
 	}
+}
+
+func elemGravityWork(corners [8]int32, u []float64, dfGrav [3]float64) float64 {
+	var uDotDf float64
+	for _, nid := range corners {
+		b := 3 * int(nid)
+		uDotDf += 0.125 * (u[b]*dfGrav[0] + u[b+1]*dfGrav[1] + u[b+2]*dfGrav[2])
+	}
+	return uDotDf
 }
 
 func applyFilterChainRule(buf *simpBuffers, flt *ConicFilter) {
@@ -153,16 +157,31 @@ func updateOptimalityCriteria(buf *simpBuffers, flt *ConicFilter, beta, eta, tar
 //
 //	maxChange, volFrac := cpu.BisectOCUpdate(rho, frozen, dc, dv, filter, beta, 0.5, 0.35, 0.2)
 func BisectOCUpdate(rho []float64, frozen []bool, dc, dv []float64, flt *ConicFilter, beta, eta, targetVol, move float64) (float64, float64) {
-	cand, volFrac := bisectOCMultiplier(rho, frozen, dc, dv, flt, beta, eta, targetVol, move)
+	maxChg, volFrac, _ := BisectOCUpdateWithFilter(rho, frozen, dc, dv, func(src, dst []float64) error {
+		flt.Forward(src, dst)
+		return nil
+	}, beta, eta, targetVol, move)
+	return maxChg, volFrac
+}
+
+// BisectOCUpdateWithFilter updates design densities rho in-place using a custom
+// forward density filter callback (such as GPU matrix-free filter_3d.comp; #10).
+//
+//	maxChg, volFrac, err := cpu.BisectOCUpdateWithFilter(rho, frozen, dc, dv, forwardFn, beta, 0.5, 0.35, 0.2)
+func BisectOCUpdateWithFilter(rho []float64, frozen []bool, dc, dv []float64, forward func(src, dst []float64) error, beta, eta, targetVol, move float64) (float64, float64, error) {
+	cand, volFrac, err := bisectOCMultiplier(rho, frozen, dc, dv, forward, beta, eta, targetVol, move)
+	if err != nil {
+		return 0, 0, err
+	}
 	var maxChg float64
 	for i, c := range cand {
 		maxChg = max(maxChg, math.Abs(c-rho[i]))
 		rho[i] = c
 	}
-	return maxChg, volFrac
+	return maxChg, volFrac, nil
 }
 
-func bisectOCMultiplier(rho []float64, frozen []bool, dc, dv []float64, flt *ConicFilter, beta, eta, targetVol, move float64) ([]float64, float64) {
+func bisectOCMultiplier(rho []float64, frozen []bool, dc, dv []float64, forward func(src, dst []float64) error, beta, eta, targetVol, move float64) ([]float64, float64, error) {
 	lo, hi := 0.0, 1e9
 	cand, hat := make([]float64, len(rho)), make([]float64, len(rho))
 	var volFrac float64
@@ -172,7 +191,9 @@ func bisectOCMultiplier(rho []float64, frozen []bool, dc, dv []float64, flt *Con
 		}
 		lmid := 0.5 * (lo + hi)
 		proposeOCDensities(rho, frozen, dc, dv, cand, lmid, move)
-		flt.Forward(cand, hat)
+		if err := forward(cand, hat); err != nil {
+			return nil, 0, err
+		}
 		volFrac = projectedVolumeFraction(hat, frozen, beta, eta)
 		if volFrac > targetVol {
 			lo = lmid
@@ -180,7 +201,7 @@ func bisectOCMultiplier(rho []float64, frozen []bool, dc, dv []float64, flt *Con
 			hi = lmid
 		}
 	}
-	return cand, volFrac
+	return cand, volFrac, nil
 }
 
 func proposeOCDensities(rho []float64, frozen []bool, dc, dv, cand []float64, lmid, move float64) {
@@ -210,18 +231,9 @@ func projectedVolumeFraction(rhoHat []float64, frozen []bool, beta, eta float64)
 
 func activeElementCenters(grid *voxel.BrickGrid) [][3]float64 {
 	out := make([][3]float64, 0, grid.ActiveElementCount())
-	for bi := range grid.Bricks {
-		bc := grid.Bricks[bi].Coord
-		for slot, f := range grid.Bricks[bi].Flags {
-			if !voxel.IsSolidElement(f) {
-				continue
-			}
-			vx := bc.BX*voxel.BrickEdge + slot%voxel.BrickEdge
-			vy := bc.BY*voxel.BrickEdge + (slot/voxel.BrickEdge)%voxel.BrickEdge
-			vz := bc.BZ*voxel.BrickEdge + slot/(voxel.BrickEdge*voxel.BrickEdge)
-			out = append(out, grid.VoxelCenterMM(vx, vy, vz))
-		}
-	}
+	grid.ForEachSolidVoxel(func(_, vx, vy, vz int, _ voxel.VoxelFlag) {
+		out = append(out, grid.VoxelCenterMM(vx, vy, vz))
+	})
 	return out
 }
 
@@ -230,12 +242,8 @@ func activeElementCenters(grid *voxel.BrickGrid) [][3]float64 {
 //	frozen := cpu.ActivePreserveFlags(grid)
 func ActivePreserveFlags(grid *voxel.BrickGrid) []bool {
 	out := make([]bool, 0, grid.ActiveElementCount())
-	for bi := range grid.Bricks {
-		for _, f := range grid.Bricks[bi].Flags {
-			if voxel.IsSolidElement(f) {
-				out = append(out, f == voxel.FlagPreserve)
-			}
-		}
-	}
+	grid.ForEachSolidVoxel(func(_, _, _, _ int, f voxel.VoxelFlag) {
+		out = append(out, f == voxel.FlagPreserve)
+	})
 	return out
 }

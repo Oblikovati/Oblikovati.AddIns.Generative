@@ -260,8 +260,8 @@ func buildArrowBatches(arrows []ArrowGlyph, scaleCM float64) (lineCoords []float
 	for _, ar := range arrows {
 		arrowLen := scaledArrowLengthCM(scaleCM, ar.Magnitude, maxMag)
 		tip := [3]float64{ar.AnchorMM[0] / cmToMM, ar.AnchorMM[1] / cmToMM, ar.AnchorMM[2] / cmToMM}
-		tail := subVec(tip, scaleVec(ar.Dir, arrowLen))
-		neck := subVec(tip, scaleVec(ar.Dir, arrowLen*0.32))
+		tail := voxel.Sub3(tip, voxel.Scale3(ar.Dir, arrowLen))
+		neck := voxel.Sub3(tip, voxel.Scale3(ar.Dir, arrowLen*0.32))
 		base := len(lineCoords) / 3
 		lineCoords = append(lineCoords, tail[0], tail[1], tail[2], tip[0], tip[1], tip[2])
 		lineIdx = append(lineIdx, base, base+1)
@@ -305,15 +305,15 @@ func appendCubeMesh(coords []float64, idx []int, c [3]float64, h float64) ([]flo
 }
 
 func appendConeHead(coords []float64, idx []int, neck, tip [3]float64, r float64) ([]float64, []int) {
-	axis := normalize3(subVec(tip, neck))
-	u := anyPerp(axis)
-	v := normalize3(crossVec(axis, u))
+	axis := normalize3(voxel.Sub3(tip, neck))
+	u := voxel.AnyPerp3(axis)
+	v := normalize3(voxel.Cross3Vec(axis, u))
 	const segs = 8
 	base := len(coords) / 3
 	coords = append(coords, tip[0], tip[1], tip[2], neck[0], neck[1], neck[2])
 	for s := range segs {
 		a := 2.0 * math.Pi * float64(s) / segs
-		pt := addVec(neck, addVec(scaleVec(u, r*math.Cos(a)), scaleVec(v, r*math.Sin(a))))
+		pt := voxel.Add3(neck, voxel.Add3(voxel.Scale3(u, r*math.Cos(a)), voxel.Scale3(v, r*math.Sin(a))))
 		coords = append(coords, pt[0], pt[1], pt[2])
 	}
 	for s := range segs {

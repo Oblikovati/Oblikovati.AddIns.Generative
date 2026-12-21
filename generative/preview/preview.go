@@ -320,21 +320,10 @@ func IndexMeshesByKey(meshes []*voxel.WeldedMesh) map[string]*voxel.WeldedMesh {
 func unpackDenseVoxelDensities(grid *voxel.BrickGrid, activeRho []float64) []float64 {
 	nx, ny, nz := grid.VoxelDims[0], grid.VoxelDims[1], grid.VoxelDims[2]
 	dense := make([]float64, nx*ny*nz)
-	cursor := 0
-	for bi := range grid.Bricks {
-		bc := grid.Bricks[bi].Coord
-		for slot, f := range grid.Bricks[bi].Flags {
-			if !voxel.IsSolidElement(f) {
-				continue
-			}
-			vx := bc.BX*voxel.BrickEdge + slot%voxel.BrickEdge
-			vy := bc.BY*voxel.BrickEdge + (slot/voxel.BrickEdge)%voxel.BrickEdge
-			vz := bc.BZ*voxel.BrickEdge + slot/(voxel.BrickEdge*voxel.BrickEdge)
-			if cursor < len(activeRho) && !math.IsNaN(activeRho[cursor]) {
-				dense[(vz*ny+vy)*nx+vx] = activeRho[cursor]
-			}
-			cursor++
+	grid.ForEachSolidVoxel(func(elemIdx, vx, vy, vz int, _ voxel.VoxelFlag) {
+		if elemIdx < len(activeRho) && !math.IsNaN(activeRho[elemIdx]) {
+			dense[(vz*ny+vy)*nx+vx] = activeRho[elemIdx]
 		}
-	}
+	})
 	return dense
 }

@@ -303,6 +303,52 @@ func TestAllFourConstraintsAndSixLoadsEquilibriumTo1e10(t *testing.T) {
 			}
 		}
 	}
+
+	// Verify TWO overlapping unlocked Remote Constraints sharing edge nodes (F_XMIN ∩ F_YMIN)
+	// produce a symmetric (P^T = P), idempotent (P^2 = P), order-independent projector!
+	for _, distinctCenters := range []bool{false, true} {
+		xr1 := types.Vector{X: -10, Y: -10, Z: 8}
+		xr2 := xr1
+		if distinctCenters {
+			xr2 = types.Vector{X: 25, Y: -15, Z: 8}
+		}
+		cA := model.StructuralConstraint{ID: "C_R1", Kind: model.ConstraintRemote, BodyID: "B_LEFT", FaceKey: "F_XMIN", RemotePointMM: xr1, LockRotations: &fFalse}
+		cB := model.StructuralConstraint{ID: "C_R2", Kind: model.ConstraintRemote, BodyID: "B_LEFT", FaceKey: "F_YMIN", RemotePointMM: xr2, LockRotations: &fFalse}
+		fwd, err1 := bc.AssembleConstraints(grid, meshes, []model.StructuralConstraint{cA, cB}, nil)
+		rev, err2 := bc.AssembleConstraints(grid, meshes, []model.StructuralConstraint{cB, cA}, nil)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("dual unlocked Remote Constraints failed: %v / %v", err1, err2)
+		}
+		nDOF := len(grid.NodeCoords) * 3
+		uVec := make([]float64, nDOF)
+		vVec := make([]float64, nDOF)
+		for i := range nDOF {
+			uVec[i] = math.Sin(float64(i)*0.73 + 0.2)
+			vVec[i] = math.Cos(float64(i)*0.41 - 0.5)
+		}
+		puFwd := append([]float64(nil), uVec...)
+		fwd.ApplyVectorProjection(puFwd)
+		puRev := append([]float64(nil), uVec...)
+		rev.ApplyVectorProjection(puRev)
+		ppu := append([]float64(nil), puFwd...)
+		fwd.ApplyVectorProjection(ppu)
+		pv := append([]float64(nil), vVec...)
+		fwd.ApplyVectorProjection(pv)
+		var dotUPv, dotPuV float64
+		for i := range nDOF {
+			if math.Abs(puFwd[i]-puRev[i]) > 1e-11 {
+				t.Fatalf("distinct=%v order-dependent dual Remote Constraint at DOF %d: %e vs %e", distinctCenters, i, puFwd[i], puRev[i])
+			}
+			if math.Abs(ppu[i]-puFwd[i]) > 1e-11 {
+				t.Fatalf("distinct=%v non-idempotent dual Remote Constraint at DOF %d: %e vs %e", distinctCenters, i, ppu[i], puFwd[i])
+			}
+			dotUPv += uVec[i] * pv[i]
+			dotPuV += puFwd[i] * vVec[i]
+		}
+		if math.Abs(dotUPv-dotPuV) > 1e-10 {
+			t.Fatalf("distinct=%v non-symmetric dual Remote Constraint: u^T(Pv)=%e vs (Pu)^Tv=%e", distinctCenters, dotUPv, dotPuV)
+		}
+	}
 }
 
 func checkLoadEquilibrium(t *testing.T, label string, grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedMesh, eval bc.NormalEvaluator, ld model.StructuralLoad) *bc.AssembledLoadCase {

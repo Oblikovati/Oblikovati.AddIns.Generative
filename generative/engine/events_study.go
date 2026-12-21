@@ -16,12 +16,15 @@ import (
 func (e *Engine) onBrowserNode(raw []byte) {
 	var ev wire.BrowserNodeEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode browser node event failed", "err", err)
 		return
 	}
-	ref, ok := ui.ParseNodeRef(ev.Node)
-	if !ok {
-		return
+	if ref, ok := ui.ParseNodeRef(ev.Node); ok {
+		e.applyBrowserNodeSelection(ref)
 	}
+}
+
+func (e *Engine) applyBrowserNodeSelection(ref ui.NodeRef) {
 	switch ref.Kind {
 	case ui.NodeStudy:
 		e.selectStudyAndCase(ref.StudyID, "")
@@ -47,6 +50,7 @@ func (e *Engine) selectStudyAndCase(studyID, loadCaseID string) {
 func (e *Engine) onThemeChanged(raw []byte) {
 	var ev wire.ThemeChangedEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		e.logger.Warn("generative: decode theme event failed", "err", err)
 		return
 	}
 	theme := types.ThemeKind(ev.Theme.Kind)

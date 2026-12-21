@@ -36,11 +36,11 @@ type triBound struct {
 	centroid [3]float64
 }
 
+const maxBVHDepth = 28
+
 // BuildBVH constructs a deterministic top-down Longest-Axis Binned SAH BVH over mesh.
 //
 //	bvh := voxel.BuildBVH(mesh)
-const maxBVHDepth = 28
-
 func BuildBVH(mesh *WeldedMesh) *BVH {
 	if mesh == nil || len(mesh.Tris) == 0 {
 		return &BVH{}

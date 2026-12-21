@@ -77,6 +77,16 @@ func (op *LevelOperator) SolveDirectCoarse(rhs, x []float64) {
 	}
 }
 
+// SolveCoarseGrid solves A * x = rhs on the coarsest MG level in float64 using
+// direct banded Cholesky when factorized, or matrix-free float64 PCG otherwise (#9, #10).
+//
+//	op.SolveCoarseGrid(rhs, x, cfg)
+func (op *LevelOperator) SolveCoarseGrid(rhs, x []float64, cfg SolveConfig) {
+	if op != nil {
+		solveCoarsest(op, rhs, x, cfg)
+	}
+}
+
 // BuildHierarchyOperators constructs matrix-free projected stiffness operators across
 // [1..maxLevels] geometric multigrid levels and factorizes the coarsest grid via
 // direct Cholesky decomposition in float64 (#9, #10).

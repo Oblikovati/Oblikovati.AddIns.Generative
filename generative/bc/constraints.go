@@ -161,8 +161,8 @@ func projectOneCoupledGroup(g CoupledGroup, v []float64) {
 	}
 }
 
-func coupledModeCoeffs(g CoupledGroup, v []float64) [3]float64 {
-	var coeffs [3]float64
+func coupledModeCoeffs(g CoupledGroup, v []float64) []float64 {
+	coeffs := make([]float64, len(g.Basis))
 	for k, mode := range g.Basis {
 		for i, nid := range g.Nodes {
 			b := 3 * int(nid)
@@ -181,21 +181,17 @@ func AssembleConstraints(grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedM
 		return nil, fmt.Errorf("bc: AssembleConstraints got grid=nil (expected non-nil *voxel.BrickGrid)")
 	}
 	cs := newIdentityConstraintSet(len(grid.NodeCoords))
+	var unlocked []unlockedRemoteSpec
 	for _, sc := range specs {
-		if !isUnlockedRemote(sc) {
-			if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval, nil); err != nil {
-				return nil, err
-			}
+		rem, err := applyOrCollectConstraint(cs, grid, meshes[sc.BodyID], sc, eval)
+		if err != nil {
+			return nil, err
+		}
+		if rem != nil {
+			unlocked = append(unlocked, *rem)
 		}
 	}
-	claimed := make(map[int32]bool)
-	for _, sc := range specs {
-		if isUnlockedRemote(sc) {
-			if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval, claimed); err != nil {
-				return nil, err
-			}
-		}
-	}
+	assembleUnlockedRemoteComponents(cs, grid, unlocked)
 	return cs, nil
 }
 
@@ -211,20 +207,37 @@ func isUnlockedRemote(sc model.StructuralConstraint) bool {
 	return sc.Kind == model.ConstraintRemote && sc.LockRotations != nil && !*sc.LockRotations
 }
 
-func applySingleConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, sc model.StructuralConstraint, eval NormalEvaluator, claimed map[int32]bool) error {
+func applyOrCollectConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, sc model.StructuralConstraint, eval NormalEvaluator) (*unlockedRemoteSpec, error) {
 	targets, samples, err := findFaceTargetNodes(grid, mesh, sc.BodyID, sc.FaceKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if isUnlockedRemote(sc) {
+		return newUnlockedRemoteSpec(sc, targets), nil
+	}
+	return nil, applyLocalConstraint(cs, grid, sc, targets, samples, eval)
+}
+
+func newUnlockedRemoteSpec(sc model.StructuralConstraint, targets []faceNodeMatch) *unlockedRemoteSpec {
+	set := make(map[int32]bool, len(targets))
+	for _, t := range targets {
+		set[t.nodeID] = true
+	}
+	return &unlockedRemoteSpec{
+		xr:      [3]float64{sc.RemotePointMM.X, sc.RemotePointMM.Y, sc.RemotePointMM.Z},
+		targets: targets,
+		nodeSet: set,
+	}
+}
+
+func applyLocalConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch, samples []voxel.FaceSample, eval NormalEvaluator) error {
 	switch sc.Kind {
-	case model.ConstraintFixed:
+	case model.ConstraintFixed, model.ConstraintRemote:
 		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
 	case model.ConstraintFrictionless:
 		applyFrictionlessProjectors(cs, grid, sc, targets, eval)
 	case model.ConstraintPin:
 		applyPinProjectors(cs, grid, sc, targets, samples)
-	case model.ConstraintRemote:
-		applyRemoteConstraint(cs, grid, sc, targets, claimed)
 	default:
 		return fmt.Errorf("bc: unknown constraint kind %q on %q (expected fixed|frictionless|pin|remote)", sc.Kind, sc.ID)
 	}
@@ -273,16 +286,4 @@ func buildPinProjector(er, et, ez [3]float64, lockRad, lockAx, lockTan bool) Mat
 		p = subtractRank1Projector(p, et)
 	}
 	return p
-}
-
-func applyRemoteConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch, claimed map[int32]bool) {
-	if !isUnlockedRemote(sc) {
-		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
-		return
-	}
-	xr := [3]float64{sc.RemotePointMM.X, sc.RemotePointMM.Y, sc.RemotePointMM.Z}
-	nodes, basis := buildCompatibleRemoteGroup(cs, grid, targets, xr, sc.Kind, claimed)
-	if len(nodes) > 0 && len(basis) > 0 {
-		cs.CoupledGroups = append(cs.CoupledGroups, CoupledGroup{Nodes: nodes, Basis: basis})
-	}
 }

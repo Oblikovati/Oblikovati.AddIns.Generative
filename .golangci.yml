@@ -54,8 +54,6 @@ linters:
           - gocritic
         path: hostcaller\.go
       - linters:
-          - funlen
-          - gocyclo
           - gocritic
         path: gpu/
     paths:

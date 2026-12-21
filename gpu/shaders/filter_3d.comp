@@ -2,7 +2,7 @@
 #version 450
 
 /* filter_3d.comp (M2-F10 #10): Matrix-free sparse-brick 3D conic density filter
- * over the 8x8x8 brick page table (~47 MB at 12M DOFs vs 3.4 GB CSR):
+ * over the 8x8x8 brick page table with full 32-bit voxel coordinates (ivec4):
  *   mode == 2 (init):    rowSums[i] = sum_j max(0, rMinRatio - ||v_i - v_j||)
  *   mode == 0 (forward): dst[i]     = (sum_j w_ij * src[j]) / rowSums[i]
  *   mode == 1 (adjoint): dst[i]     = sum_j (w_ij / rowSums[j]) * src[j] */
@@ -11,7 +11,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer PageTableBuf { int pageTable[]; };
 layout(std430, set = 0, binding = 1) readonly buffer BrickElemBuf { int brickElems[]; };
-layout(std430, set = 0, binding = 2) readonly buffer ElemVoxelBuf { uint elemVoxels[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ElemVoxelBuf { ivec4 elemVoxels[]; };
 layout(std430, set = 0, binding = 3) buffer RowSumsBuf            { float rowSums[]; };
 layout(std430, set = 0, binding = 4) readonly buffer SrcBuf       { float src[]; };
 layout(std430, set = 0, binding = 5) writeonly buffer DstBuf      { float dst[]; };
@@ -40,10 +40,10 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= pc.numElems) return;
 
-    uint packed = elemVoxels[i];
-    int vx = int(packed & 0x3FFu);
-    int vy = int((packed >> 10u) & 0x3FFu);
-    int vz = int((packed >> 20u) & 0x3FFu);
+    ivec3 vCoord = elemVoxels[i].xyz;
+    int vx = vCoord.x;
+    int vy = vCoord.y;
+    int vz = vCoord.z;
 
     int rad = pc.radiusVox;
     float rMin = pc.rMinRatio;

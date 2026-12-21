@@ -99,7 +99,7 @@ func projectSubTriGauss(grid *voxel.BrickGrid, index spatialNodeLookup, a, b, c 
 		if !distributeTrilinearToCell(grid, index, pt, qw, normal, accArea, accNorm) {
 			if nid := index.nearestWithin(grid, pt, tol); nid >= 0 {
 				accArea[nid] += qw
-				accNorm[nid] = addVec(accNorm[nid], scaleVec(normal, qw))
+				accNorm[nid] = voxel.Add3(accNorm[nid], voxel.Scale3(normal, qw))
 			}
 		}
 	}
@@ -114,7 +114,7 @@ func distributeTrilinearToCell(grid *voxel.BrickGrid, index spatialNodeLookup, p
 		if nid >= 0 && ws[c] > 0 {
 			a := qw * (ws[c] / wSum)
 			accArea[nid] += a
-			accNorm[nid] = addVec(accNorm[nid], scaleVec(normal, a))
+			accNorm[nid] = voxel.Add3(accNorm[nid], voxel.Scale3(normal, a))
 		}
 	}
 	return true
@@ -188,20 +188,17 @@ func (s spatialNodeLookup) nearestWithin(grid *voxel.BrickGrid, pt [3]float64, m
 	cx, cy, cz := int(math.Floor(pt[0]/s.cellMM)), int(math.Floor(pt[1]/s.cellMM)), int(math.Floor(pt[2]/s.cellMM))
 	bestID := int32(-1)
 	bestSq := maxDist * maxDist
-	for dz := -1; dz <= 1; dz++ {
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				bestID, bestSq = searchBucket(grid, s.buckets[[3]int{cx + dx, cy + dy, cz + dz}], pt, bestID, bestSq)
-			}
-		}
+	for slot := range 27 {
+		dx, dy, dz := slot%3-1, (slot/3)%3-1, slot/9-1
+		bestID, bestSq = searchBucket(grid, s.buckets[[3]int{cx + dx, cy + dy, cz + dz}], pt, bestID, bestSq)
 	}
 	return bestID
 }
 
 func searchBucket(grid *voxel.BrickGrid, ids []int32, pt [3]float64, bestID int32, bestSq float64) (int32, float64) {
 	for _, id := range ids {
-		d := subVec(grid.NodeCoords[id], pt)
-		d2 := dotVec(d, d)
+		d := voxel.Sub3(grid.NodeCoords[id], pt)
+		d2 := voxel.Dot3(d, d)
 		if d2 < bestSq || (d2 == bestSq && (bestID < 0 || id < bestID)) {
 			bestSq, bestID = d2, id
 		}
@@ -222,7 +219,7 @@ func resolveTargetNormals(grid *voxel.BrickGrid, bodyID, faceKey string, targets
 	evaluated, err := eval.ClosestNormals(bodyID, faceKey, pts)
 	if err == nil && len(evaluated) == len(targets) {
 		for i, n := range evaluated {
-			if norm3(n) > 0.5 {
+			if voxel.Norm3(n) > 0.5 {
 				out[i] = n
 			}
 		}
@@ -234,17 +231,17 @@ func inferCylinderAxis(sc model.StructuralConstraint, samples []voxel.FaceSample
 	var orig [3]float64
 	var totalArea float64
 	for _, s := range samples {
-		orig = addVec(orig, scaleVec(s.CentroidMM, s.AreaMM2))
+		orig = voxel.Add3(orig, voxel.Scale3(s.CentroidMM, s.AreaMM2))
 		totalArea += s.AreaMM2
 	}
 	if totalArea > 0 {
-		orig = scaleVec(orig, 1.0/totalArea)
+		orig = voxel.Scale3(orig, 1.0/totalArea)
 	}
 	if sc.AxisOriginMM.X != 0 || sc.AxisOriginMM.Y != 0 || sc.AxisOriginMM.Z != 0 {
 		orig = [3]float64{sc.AxisOriginMM.X, sc.AxisOriginMM.Y, sc.AxisOriginMM.Z}
 	}
 	dir := [3]float64{sc.AxisDir.X, sc.AxisDir.Y, sc.AxisDir.Z}
-	if norm3(dir) > 1e-9 {
+	if voxel.Norm3(dir) > 1e-9 {
 		return orig, normalize3(dir)
 	}
 	return orig, smallestCovarianceEigenvector(samples)
@@ -256,10 +253,9 @@ func inferCylinderAxis(sc model.StructuralConstraint, samples []voxel.FaceSample
 func smallestCovarianceEigenvector(samples []voxel.FaceSample) [3]float64 {
 	var cov [3][3]float64
 	for _, s := range samples {
-		for r := range 3 {
-			for c := range 3 {
-				cov[r][c] += s.AreaMM2 * s.Normal[r] * s.Normal[c]
-			}
+		for rc := range 9 {
+			r, c := rc/3, rc%3
+			cov[r][c] += s.AreaMM2 * s.Normal[r] * s.Normal[c]
 		}
 	}
 	return minEigenSym3(cov)
@@ -267,17 +263,17 @@ func smallestCovarianceEigenvector(samples []voxel.FaceSample) [3]float64 {
 
 func cylindricalFrame(pt, axisOrig, axisDir, fallbackNorm [3]float64) (er, et, ez [3]float64) {
 	ez = normalize3(axisDir)
-	rel := subVec(pt, axisOrig)
-	rad := subVec(rel, scaleVec(ez, dotVec(rel, ez)))
-	if norm3(rad) > 1e-9 {
+	rel := voxel.Sub3(pt, axisOrig)
+	rad := voxel.Sub3(rel, voxel.Scale3(ez, voxel.Dot3(rel, ez)))
+	if voxel.Norm3(rad) > 1e-9 {
 		er = normalize3(rad)
 	} else {
-		er = normalize3(subVec(fallbackNorm, scaleVec(ez, dotVec(fallbackNorm, ez))))
-		if norm3(er) < 1e-9 {
-			er = anyPerp(ez)
+		er = normalize3(voxel.Sub3(fallbackNorm, voxel.Scale3(ez, voxel.Dot3(fallbackNorm, ez))))
+		if voxel.Norm3(er) < 1e-9 {
+			er = voxel.AnyPerp3(ez)
 		}
 	}
-	et = normalize3(crossVec(ez, er))
+	et = normalize3(voxel.Cross3Vec(ez, er))
 	return er, et, ez
 }
 
@@ -311,110 +307,46 @@ func ComposeOrthogonalProjectors(a, b Mat3) Mat3 {
 //	ab := bc.MulMat3(a, b)
 func MulMat3(a, b Mat3) Mat3 {
 	var out Mat3
-	for r := range 3 {
-		for c := range 3 {
-			out[3*r+c] = a[3*r]*b[c] + a[3*r+1]*b[3+c] + a[3*r+2]*b[6+c]
-		}
+	for rc := range 9 {
+		r, c := rc/3, rc%3
+		out[rc] = a[3*r]*b[c] + a[3*r+1]*b[3+c] + a[3*r+2]*b[6+c]
 	}
 	return out
-}
-
-func buildCompatibleRemoteGroup(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind, claimed map[int32]bool) ([]int32, []CoupledMode) {
-	rotAxes := compatibleRemoteRotationAxes(cs, grid, targets, xr, claimed)
-	nodes := claimRemoteGroupNodes(cs, grid, targets, xr, kind, len(rotAxes) > 0, claimed)
-	if len(nodes) == 0 || len(rotAxes) == 0 {
-		return nil, nil
-	}
-	raw := make([]CoupledMode, len(rotAxes))
-	for k, axis := range rotAxes {
-		raw[k] = make(CoupledMode, len(nodes))
-		for i, nid := range nodes {
-			raw[k][i] = crossVec(axis, subVec(grid.NodeCoords[nid], xr))
-		}
-	}
-	return nodes, orthonormalizeCoupledModes(raw)
-}
-
-func claimRemoteGroupNodes(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind, hasRot bool, claimed map[int32]bool) []int32 {
-	var nodes []int32
-	for _, t := range targets {
-		if claimed[t.nodeID] || !hasRot {
-			setNodeProjector(cs, t.nodeID, kind, ZeroMat3)
-			continue
-		}
-		claimed[t.nodeID] = true
-		nodes = append(nodes, t.nodeID)
-		recordRemoteNodeDiag(cs, t.nodeID, subVec(grid.NodeCoords[t.nodeID], xr), cs.Projectors[t.nodeID], kind)
-	}
-	return nodes
-}
-
-func compatibleRemoteRotationAxes(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, claimed map[int32]bool) [][3]float64 {
-	var hMat [3][3]float64
-	var maxArmSq float64
-	for _, t := range targets {
-		arm := subVec(grid.NodeCoords[t.nodeID], xr)
-		maxArmSq = max(maxArmSq, dotVec(arm, arm))
-		p := cs.Projectors[t.nodeID]
-		if claimed[t.nodeID] {
-			p = ZeroMat3
-		}
-		if p == IdentityMat3 {
-			continue
-		}
-		accumulateRotationPenalty(&hMat, p, arm)
-	}
-	return nullspaceAxesSym3(hMat, max(maxArmSq*1e-11, 1e-14))
-}
-
-func accumulateRotationPenalty(hMat *[3][3]float64, p Mat3, arm [3]float64) {
-	// C_i * e_a = (I - P_i) (e_a x arm): penalize any rotation axis violating P_i u_i = u_i.
-	var cols [3][3]float64
-	for a, ea := range [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {
-		u := crossVec(ea, arm)
-		cols[a] = subVec(u, mulMat3Vec(p, u))
-	}
-	for r := range 3 {
-		for c := range 3 {
-			hMat[r][c] += dotVec(cols[r], cols[c])
-		}
-	}
-}
-
-func recordRemoteNodeDiag(cs *ConstraintSet, nid int32, arm [3]float64, prior Mat3, kind model.ConstraintKind) {
-	radProj := IdentityMat3
-	if norm3(arm) > 1e-9 {
-		radProj = subtractRank1Projector(IdentityMat3, normalize3(arm))
-	}
-	cs.DiagProjectors[nid] = ComposeOrthogonalProjectors(prior, radProj)
-	cs.Projectors[nid] = IdentityMat3
-	cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: nid, Kind: kind, Projector: cs.DiagProjectors[nid]})
 }
 
 func orthonormalizeCoupledModes(cols []CoupledMode) []CoupledMode {
 	var basis []CoupledMode
 	for _, col := range cols {
-		v := append(CoupledMode(nil), col...)
-		for _, q := range basis {
-			proj := coupledDot(q, v)
-			for i := range v {
-				v[i] = subVec(v[i], scaleVec(q[i], proj))
-			}
-		}
+		v := orthogonalizeCoupledCandidate(col, basis)
 		if nrm := math.Sqrt(coupledDot(v, v)); nrm > 1e-9 {
-			for i := range v {
-				v[i] = scaleVec(v[i], 1.0/nrm)
-			}
+			scaleCoupledMode(v, 1.0/nrm)
 			basis = append(basis, v)
 		}
 	}
 	return basis
 }
 
+func orthogonalizeCoupledCandidate(col CoupledMode, basis []CoupledMode) CoupledMode {
+	v := append(CoupledMode(nil), col...)
+	for _, q := range basis {
+		proj := coupledDot(q, v)
+		for i := range v {
+			v[i] = voxel.Sub3(v[i], voxel.Scale3(q[i], proj))
+		}
+	}
+	return v
+}
+
+func scaleCoupledMode(v CoupledMode, s float64) {
+	for i := range v {
+		v[i] = voxel.Scale3(v[i], s)
+	}
+}
+
 func coupledDot(a, b CoupledMode) float64 {
 	var s float64
 	for i := range a {
-		s += dotVec(a[i], b[i])
+		s += voxel.Dot3(a[i], b[i])
 	}
 	return s
 }

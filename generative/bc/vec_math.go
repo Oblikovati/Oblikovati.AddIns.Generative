@@ -8,16 +8,8 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
-func addVec(a, b [3]float64) [3]float64           { return voxel.Add3(a, b) }
-func subVec(a, b [3]float64) [3]float64           { return voxel.Sub3(a, b) }
-func scaleVec(a [3]float64, s float64) [3]float64 { return voxel.Scale3(a, s) }
-func dotVec(a, b [3]float64) float64              { return voxel.Dot3(a, b) }
-func crossVec(a, b [3]float64) [3]float64         { return voxel.Cross3Vec(a, b) }
-func norm3(a [3]float64) float64                  { return voxel.Norm3(a) }
-func anyPerp(d [3]float64) [3]float64             { return voxel.AnyPerp3(d) }
-
 func normalize3(a [3]float64) [3]float64 {
-	if norm3(a) <= 1e-15 {
+	if voxel.Norm3(a) <= 1e-15 {
 		return [3]float64{0, 0, 1}
 	}
 	return voxel.Normalize3(a)
@@ -104,17 +96,6 @@ func minEigenSym3(a [3][3]float64) [3]float64 {
 		best = 2
 	}
 	return normalize3([3]float64{v[0][best], v[1][best], v[2][best]})
-}
-
-func nullspaceAxesSym3(a [3][3]float64, tol float64) [][3]float64 {
-	eigs, v := diagonalizeSym3(a)
-	var axes [][3]float64
-	for col := range 3 {
-		if math.Abs(eigs[col]) <= tol {
-			axes = append(axes, normalize3([3]float64{v[0][col], v[1][col], v[2][col]}))
-		}
-	}
-	return axes
 }
 
 func largestOffDiag(a [3][3]float64) (int, int) {

@@ -39,15 +39,10 @@ func ExtractIsoSurface(originMM [3]float64, pitchMM float64, dims [3]int, cellRh
 func averageCellToNodalField(nx, ny, nz int, cellRho []float64) []float64 {
 	nnx, nny, nnz := nx+1, ny+1, nz+1
 	sum := make([]float64, nnx*nny*nnz)
-	for cz := range nz {
-		for cy := range ny {
-			for cx := range nx {
-				val := cellRho[(cz*ny+cy)*nx+cx]
-				if val <= 0 {
-					continue
-				}
-				scatterCellToCorners(sum, nnx, nny, cx, cy, cz, val)
-			}
+	for idx := range nx * ny * nz {
+		if val := cellRho[idx]; val > 0 {
+			cx, cy, cz := idx%nx, (idx/nx)%ny, idx/(nx*ny)
+			scatterCellToCorners(sum, nnx, nny, cx, cy, cz, val)
 		}
 	}
 	// Divide interior nodes by 8 so exterior boundary drops smoothly to 0 across the skin!
@@ -58,12 +53,9 @@ func averageCellToNodalField(nx, ny, nz int, cellRho []float64) []float64 {
 }
 
 func scatterCellToCorners(sum []float64, nnx, nny, cx, cy, cz int, val float64) {
-	for dz := range 2 {
-		for dy := range 2 {
-			for dx := range 2 {
-				sum[((cz+dz)*nny+(cy+dy))*nnx+(cx+dx)] += val
-			}
-		}
+	for c := range 8 {
+		dx, dy, dz := c&1, (c>>1)&1, (c>>2)&1
+		sum[((cz+dz)*nny+(cy+dy))*nnx+(cx+dx)] += val
 	}
 }
 
