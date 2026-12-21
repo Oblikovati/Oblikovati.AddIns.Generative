@@ -14,6 +14,14 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
+func (e *Engine) clearTargetSelection() {
+	e.mu.Lock()
+	e.drafts.target.bodyKey = ""
+	e.drafts.target.faceKeys = nil
+	e.drafts.target.faceRefs = nil
+	e.mu.Unlock()
+}
+
 func (e *Engine) handleBCPanelStringControl(ev wire.PanelValueChangedEvent) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -49,9 +57,10 @@ func parsePanelBool(raw string) bool {
 	return v == "true" || v == "1" || v == "yes"
 }
 
-func parseEntityReferences(refs []string) (string, []string) {
+func parseEntityReferences(refs []string) (string, []string, []faceTargetRef) {
 	var bodyKey string
 	var faces []string
+	var pairs []faceTargetRef
 	for _, r := range refs {
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(r), "face:"), "body:")
 		if b, f, ok := strings.Cut(trimmed, ":"); ok && b != "" && f != "" {
@@ -59,11 +68,12 @@ func parseEntityReferences(refs []string) (string, []string) {
 				bodyKey = b
 			}
 			faces = append(faces, f)
+			pairs = append(pairs, faceTargetRef{bodyKey: b, faceKey: f})
 		} else if trimmed != "" && bodyKey == "" {
 			bodyKey = trimmed
 		}
 	}
-	return bodyKey, faces
+	return bodyKey, faces, pairs
 }
 
 func (e *Engine) applyBCDraftNumericEdit(ctrlID string, val float64) bool {
@@ -118,14 +128,14 @@ func resolveTargetLoadCase(st *model.Study, activeID string) *model.LoadCase {
 }
 
 func (e *Engine) applyConstraintDraft(st *model.Study, lcID string, target targetDraft, draft constraintDraft) {
-	faces, ok := e.resolveDraftTargetFaces(st, target, true)
+	refs, ok := e.resolveDraftFaceTargets(st, target, true)
 	if !ok {
 		return
 	}
 	e.mu.Lock()
 	lc := resolveTargetLoadCase(st, lcID)
-	for _, faceKey := range faces {
-		lc.Constraints = append(lc.Constraints, buildConstraintSpec(len(lc.Constraints)+1, target.bodyKey, faceKey, draft))
+	for _, ref := range refs {
+		lc.Constraints = append(lc.Constraints, buildConstraintSpec(len(lc.Constraints)+1, ref.bodyKey, ref.faceKey, draft))
 	}
 	e.mu.Unlock()
 	e.finishBCUpdate()
@@ -143,17 +153,17 @@ func buildConstraintSpec(seq int, bodyKey, faceKey string, d constraintDraft) mo
 }
 
 func (e *Engine) applyLoadDraft(st *model.Study, lcID string, target targetDraft, draft loadDraft) {
-	faces, ok := e.resolveDraftTargetFaces(st, target, draft.kind != model.LoadGravity)
+	refs, ok := e.resolveDraftFaceTargets(st, target, draft.kind != model.LoadGravity)
 	if !ok {
 		return
 	}
 	e.mu.Lock()
 	lc := resolveTargetLoadCase(st, lcID)
-	for _, faceKey := range faces {
+	for _, ref := range refs {
 		id := fmt.Sprintf("L_%d", len(lc.Loads)+1)
 		lc.Loads = append(lc.Loads, model.StructuralLoad{
 			ID: id, Name: string(draft.kind) + " " + id, Kind: draft.kind,
-			BodyID: target.bodyKey, FaceKey: faceKey, Magnitude: draft.magnitude,
+			BodyID: ref.bodyKey, FaceKey: ref.faceKey, Magnitude: draft.magnitude,
 			Direction:     types.Vector{X: draft.dir[0], Y: draft.dir[1], Z: draft.dir[2]},
 			RemotePointMM: types.Vector{X: draft.remoteMM[0], Y: draft.remoteMM[1], Z: draft.remoteMM[2]},
 		})
@@ -164,29 +174,30 @@ func (e *Engine) applyLoadDraft(st *model.Study, lcID string, target targetDraft
 
 func (e *Engine) finishBCUpdate() {
 	e.persistStudies()
-	_ = e.syncWorkbench()
+	e.logIfErr("sync workbench", e.syncWorkbench())
 	e.refreshBoundaryGlyphs()
-	_ = e.refreshPreviewIfActive()
+	e.logIfErr("refresh preview", e.refreshPreviewIfActive())
 }
 
-func (e *Engine) resolveDraftTargetFaces(st *model.Study, target targetDraft, needFace bool) ([]string, bool) {
+func (e *Engine) resolveDraftFaceTargets(st *model.Study, target targetDraft, needFace bool) ([]faceTargetRef, bool) {
 	if st == nil || len(st.LoadCases) == 0 {
 		return nil, false
 	}
 	if !needFace {
-		return []string{""}, true
+		return []faceTargetRef{{}}, true
+	}
+	if len(target.faceRefs) > 0 {
+		return target.faceRefs, true
 	}
 	if target.bodyKey == "" {
 		return nil, false
 	}
-	if len(target.faceKeys) > 0 && target.faceKeys[0] != "" {
-		return target.faceKeys, true
-	}
 	_, allFaces, err := e.resolveBodyTarget(target.bodyKey)
 	if err != nil || len(allFaces) == 0 {
+		e.logIfErr("resolve body faces for boundary condition", err)
 		return nil, false
 	}
-	return []string{allFaces[0]}, true
+	return []faceTargetRef{{bodyKey: target.bodyKey, faceKey: allFaces[0]}}, true
 }
 
 func (e *Engine) refreshBoundaryGlyphs() {
@@ -195,6 +206,7 @@ func (e *Engine) refreshBoundaryGlyphs() {
 	e.mu.Unlock()
 	lc := resolveTargetLoadCase(st, lcID)
 	if !hasRenderableBCs(st, lc) {
+		e.logIfErr("clear stale boundary glyphs", bc.ClearBoundaryGlyphs(e.client))
 		return
 	}
 	e.assembleAndDrawGlyphs(st, *lc, theme)
@@ -207,19 +219,21 @@ func hasRenderableBCs(st *model.Study, lc *model.LoadCase) bool {
 func (e *Engine) assembleAndDrawGlyphs(st *model.Study, lc model.LoadCase, theme types.ThemeKind) {
 	meshes, err := preview.FetchAssignedBodyMeshes(e.client, st)
 	if err != nil || len(meshes) == 0 {
+		e.logIfErr("fetch meshes for boundary glyphs", err)
 		return
 	}
 	grid, err := e.backend.Voxelize(voxel.DomainInput{
 		Meshes: meshes, PitchMM: max(st.Resolution.VoxelPitchMM(), 2.0), SymmetryPlanes: st.DesignSpace.SymmetryPlanes,
 	})
 	if err != nil {
+		e.logger.Warn("generative: voxelize for boundary glyphs failed", "loadCase", lc.ID, "err", err)
 		return
 	}
-	alc, err := bc.AssembleLoadCase(grid, preview.IndexMeshesByKey(meshes), lc, st.Materials[0].DensityKgM3, bc.HostNormalEvaluator{Client: e.client})
+	eval := bc.HostNormalEvaluator{Client: e.client, Logger: e.logger}
+	alc, err := bc.AssembleLoadCase(grid, preview.IndexMeshesByKey(meshes), lc, st.Materials[0].DensityKgM3, eval)
 	if err != nil {
+		e.logger.Warn("generative: assemble load case for boundary glyphs failed", "loadCase", lc.ID, "err", err)
 		return
 	}
-	if err := bc.RenderBoundaryGlyphsWithTheme(e.client, grid, alc, theme); err != nil {
-		e.logger.Warn("generative: render boundary glyphs failed", "loadCase", lc.ID, "err", err)
-	}
+	e.logIfErr("render boundary glyphs", bc.RenderBoundaryGlyphsWithTheme(e.client, grid, alc, theme))
 }

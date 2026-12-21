@@ -286,4 +286,12 @@ func TestMBBBeamAndThreeHoleLBracketDeterministicSIMPConvergence(t *testing.T) {
 	if err != nil || len(resOrtho.History) != 4 {
 		t.Fatalf("orthotropic RunSIMP failed: err=%v steps=%d", err, len(resOrtho.History))
 	}
+	// Verify YoungsMPa < ExMPa invariance: scaling K0 by 1/YoungsMPa and multiplying by YoungsMPa recovers exact C_ortho!
+	orthoCfgLowRef := orthoCfg
+	orthoCfgLowRef.YoungsMPa = 68900
+	resOrthoLowRef, err := cpu.RunSIMP(gridMBB, []*bc.AssembledLoadCase{lcMBB}, orthoCfgLowRef)
+	if err != nil || math.Abs(resOrthoLowRef.History[0].Compliance-resOrtho.History[0].Compliance)/resOrtho.History[0].Compliance > 1e-9 {
+		t.Fatalf("orthotropic stiffness mis-scaled when YoungsMPa < ExMPa: got %v vs %v (err=%v)",
+			resOrthoLowRef.History[0].Compliance, resOrtho.History[0].Compliance, err)
+	}
 }

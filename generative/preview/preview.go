@@ -28,18 +28,17 @@ const (
 	MaxCoarseAxisVoxels = 64
 )
 
-var previewColorRGBA = []float32{0.20, 0.82, 0.74, 0.88}
-
 // Config customizes the Live 3D Previewer execution and accepts an optional
 // injected solver.Backend and structured logger (#6, #10).
 type Config struct {
-	Steps         int
-	TargetVolFrac float64
-	IsoLevel      float64
-	MaxAxisVoxels int
-	Theme         types.ThemeKind
-	Backend       solver.Backend
-	Logger        *slog.Logger
+	Steps            int
+	TargetVolFrac    float64
+	IsoLevel         float64
+	MaxAxisVoxels    int
+	Theme            types.ThemeKind
+	ActiveLoadCaseID string
+	Backend          solver.Backend
+	Logger           *slog.Logger
 }
 
 // DefaultConfig returns the <1.5 s 15-step 64^3 Live 3D Previewer configuration (#10).
@@ -92,32 +91,95 @@ func RunFromMeshes(study *model.Study, meshes []*voxel.WeldedMesh, eval bc.Norma
 	return &Result{Grid: grid, SIMP: simpRes, Surface: surf, Elapsed: time.Since(t0), UsedGPU: usedGPU, HardwareGPU: hwGPU}, nil
 }
 
+// StreamPreviewMesh submits surf to ClientGraphics.Set bound to OverlayRoleSupport for theme.
+//
+//	err := preview.StreamPreviewMesh(cli, surf, types.ThemeDark)
+func StreamPreviewMesh(c *client.Client, surf Mesh, theme types.ThemeKind) error {
+	if c == nil {
+		return fmt.Errorf("preview: StreamPreviewMesh got client=nil (expected non-nil *client.Client)")
+	}
+	role := types.OverlayRoleSupport
+	color := bc.OverlayRoleFloats(role, theme)
+	color[3] = 0.88
+	_, err := c.Graphics().Set(wire.SetClientGraphicsArgs{
+		ClientId: PreviewGraphicsID,
+		Nodes: []wire.GraphicsNode{{
+			Id:      PreviewGraphicsID + ".node",
+			Opacity: 0.88,
+			Primitives: []wire.GraphicsPrimitive{{
+				Kind: string(types.GraphicsTriangles), Coordinates: surf.CoordsCM, Indices: surf.Indices,
+				Color: color, ColorRole: role, ColorBinding: string(types.GraphicsColorOverall),
+			}},
+		}},
+	})
+	return err
+}
+
 // RunAndStreamToHost fetches welded meshes for all assigned study bodies from the
-// Oblikovati host (including inflated ObstacleOffset envelopes), runs the <1.5 s
-// 15-step 64^3 Live 3D Previewer, renders theme-calibrated BC glyphs, and streams
-// the Marching-Cubes mesh via ClientGraphics.AddMesh (#10).
+// Oblikovati host (including inflated ObstacleOffset envelopes), reports status-bar
+// progress (>500 ms telemetry), runs the <1.5 s 15-step 64^3 Live 3D Previewer,
+// renders theme-calibrated BC glyphs, and streams the Marching-Cubes mesh (#10).
 //
 //	res, err := preview.RunAndStreamToHost(cli, study, preview.DefaultConfig())
 func RunAndStreamToHost(c *client.Client, study *model.Study, cfg Config) (*Result, error) {
 	if c == nil || study == nil {
 		return nil, fmt.Errorf("preview: RunAndStreamToHost got client=%v study=%v (expected both non-nil)", c != nil, study != nil)
 	}
+	endProgress, stepProgress := beginPreviewProgress(c)
+	defer endProgress()
 	meshes, err := FetchAssignedBodyMeshes(c, study)
 	if err != nil {
 		return nil, err
 	}
-	res, err := RunFromMeshes(study, meshes, bc.HostNormalEvaluator{Client: c}, cfg)
+	stepProgress(1, "Solving 15-step 3D topology preview…")
+	eval := bc.HostNormalEvaluator{Client: c, Logger: cfg.Logger}
+	res, err := RunFromMeshes(study, meshes, eval, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.Graphics().AddMesh(PreviewGraphicsID, res.Surface.CoordsCM, res.Surface.Indices, previewColorRGBA); err != nil {
-		return nil, fmt.Errorf("preview: stream mesh to ClientGraphics.AddMesh: %w", err)
-	}
-	meshMap := IndexMeshesByKey(meshes)
-	if cases, bcErr := bc.AssembleAllLoadCases(res.Grid, meshMap, study, study.Materials[0], nil); bcErr == nil && len(cases) > 0 {
-		_ = bc.RenderBoundaryGlyphsWithTheme(c, res.Grid, cases[0], cfg.Theme)
+	if err := publishPreviewAndGlyphs(c, study, res, meshes, eval, cfg, stepProgress); err != nil {
+		return nil, err
 	}
 	return res, nil
+}
+
+func publishPreviewAndGlyphs(c *client.Client, study *model.Study, res *Result, meshes []*voxel.WeldedMesh, eval bc.NormalEvaluator, cfg Config, stepProgress func(int, string)) error {
+	stepProgress(2, "Streaming Marching-Cubes preview mesh…")
+	if err := StreamPreviewMesh(c, res.Surface, cfg.Theme); err != nil {
+		return fmt.Errorf("preview: stream mesh to ClientGraphics.Set: %w", err)
+	}
+	renderPreviewBCGlyphs(c, study, res.Grid, meshes, eval, cfg)
+	stepProgress(3, "Preview complete")
+	return nil
+}
+
+func beginPreviewProgress(c *client.Client) (func(), func(int, string)) {
+	bar, err := c.Progress().Begin(3, "Extracting generative design space…")
+	if err != nil {
+		return func() {}, func(int, string) {}
+	}
+	return func() { _, _ = c.Progress().End(bar.ID) },
+		func(step int, msg string) { _, _ = c.Progress().Update(bar.ID, step, msg) }
+}
+
+func renderPreviewBCGlyphs(c *client.Client, study *model.Study, grid *voxel.BrickGrid, meshes []*voxel.WeldedMesh, eval bc.NormalEvaluator, cfg Config) {
+	lcIdx := 0
+	for i, lc := range study.LoadCases {
+		if lc.ID == cfg.ActiveLoadCaseID {
+			lcIdx = i
+			break
+		}
+	}
+	alc, err := bc.AssembleLoadCase(grid, IndexMeshesByKey(meshes), study.LoadCases[lcIdx], study.Materials[0].DensityKgM3, eval)
+	if err != nil {
+		if cfg.Logger != nil {
+			cfg.Logger.Warn("preview: assemble load case for boundary glyphs failed", "err", err)
+		}
+		return
+	}
+	if err := bc.RenderBoundaryGlyphsWithTheme(c, grid, alc, cfg.Theme); err != nil && cfg.Logger != nil {
+		cfg.Logger.Warn("preview: render boundary glyphs failed", "err", err)
+	}
 }
 
 // FetchAssignedBodyMeshes extracts welded meshes for all Preserve, Obstacle (inflated
@@ -170,20 +232,7 @@ func extractPreviewRoleMesh(c *client.Client, bodies []wire.BodyInfo, byKey map[
 }
 
 func chooseCoarsePitch(meshes []*voxel.WeldedMesh, maxVoxels int) (float64, error) {
-	var lo, hi [3]float64
-	ok := false
-	for _, m := range meshes {
-		if m == nil || (m.Role != model.RolePreserve && m.Role != model.RoleStartingShape) {
-			continue
-		}
-		if !ok {
-			lo, hi, ok = m.MinMM, m.MaxMM, true
-			continue
-		}
-		for a := range 3 {
-			lo[a], hi[a] = min(lo[a], m.MinMM[a]), max(hi[a], m.MaxMM[a])
-		}
-	}
+	lo, hi, _, ok := voxel.UnionActiveEnvelope(meshes)
 	if !ok {
 		return 0, fmt.Errorf("preview: %d meshes contain 0 Preserve or StartingShape bodies (expected >= 1)", len(meshes))
 	}

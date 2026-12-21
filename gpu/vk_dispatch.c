@@ -34,6 +34,7 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
         return bestSlot;
     }
     if (freeSlot < 0) {
+        vkQueueWaitIdle(dev->queue);
         for (int i = 0; i < OBK_VK_MAX_BUFFERS; i++) {
             if (dev->buffers[i].allocated && !dev->buffers[i].inUse) {
                 vkDestroyBuffer(dev->device, dev->buffers[i].buffer, NULL);
@@ -45,7 +46,7 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
         }
     }
     if (freeSlot < 0) {
-        *errOut = vkgen_dup_err("SSBO pool exhausted (active=%d, max=%d)", OBK_VK_MAX_BUFFERS, OBK_VK_MAX_BUFFERS);
+        *errOut = vkgen_dup_err("SSBO pool exhausted (active=%d; expected < %d)", OBK_VK_MAX_BUFFERS, OBK_VK_MAX_BUFFERS);
         return -1;
     }
 
@@ -59,8 +60,9 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     SsboSlot *slot = &dev->buffers[freeSlot];
-    if (vkCreateBuffer(dev->device, &bci, NULL, &slot->buffer) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateBuffer(SSBO %llu bytes) failed", (unsigned long long)aligned);
+    VkResult r = vkCreateBuffer(dev->device, &bci, NULL, &slot->buffer);
+    if (r != VK_SUCCESS) {
+        *errOut = vkgen_dup_err("vkCreateBuffer(SSBO %llu B) failed (VkResult=%d; expected VK_SUCCESS=0)", (unsigned long long)aligned, (int)r);
         return -1;
     }
     VkMemoryRequirements req;
@@ -69,7 +71,7 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
     if (!vkgen_find_memory_type(dev->physicalDevice, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memType)) {
         vkDestroyBuffer(dev->device, slot->buffer, NULL);
         memset(slot, 0, sizeof(*slot));
-        *errOut = vkgen_dup_err("no DEVICE_LOCAL memory type for %llu-byte SSBO", (unsigned long long)aligned);
+        *errOut = vkgen_dup_err("no DEVICE_LOCAL memory (typeBits=0x%x; expected >= 1 matching heap)", req.memoryTypeBits);
         return -1;
     }
     VkMemoryAllocateInfo mai;
@@ -77,13 +79,21 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = memType;
-    if (vkAllocateMemory(dev->device, &mai, NULL, &slot->memory) != VK_SUCCESS) {
+    r = vkAllocateMemory(dev->device, &mai, NULL, &slot->memory);
+    if (r != VK_SUCCESS) {
         vkDestroyBuffer(dev->device, slot->buffer, NULL);
         memset(slot, 0, sizeof(*slot));
-        *errOut = vkgen_dup_err("vkAllocateMemory(SSBO %llu bytes) failed", (unsigned long long)req.size);
+        *errOut = vkgen_dup_err("vkAllocateMemory(SSBO %llu B) failed (VkResult=%d; expected VK_SUCCESS=0)", (unsigned long long)req.size, (int)r);
         return -1;
     }
-    vkBindBufferMemory(dev->device, slot->buffer, slot->memory, 0);
+    r = vkBindBufferMemory(dev->device, slot->buffer, slot->memory, 0);
+    if (r != VK_SUCCESS) {
+        vkDestroyBuffer(dev->device, slot->buffer, NULL);
+        vkFreeMemory(dev->device, slot->memory, NULL);
+        memset(slot, 0, sizeof(*slot));
+        *errOut = vkgen_dup_err("vkBindBufferMemory(SSBO %llu B) failed (VkResult=%d; expected VK_SUCCESS=0)", (unsigned long long)req.size, (int)r);
+        return -1;
+    }
     slot->capacity = aligned;
     slot->allocated = 1;
     slot->inUse = 1;
@@ -135,8 +145,9 @@ static VkDescriptorSetLayout getOrCreateSetLayout(VkGenDevice *dev, uint32_t bin
     ci.bindingCount = bindingCount;
     ci.pBindings = bindings;
     VkDescriptorSetLayout layout = VK_NULL_HANDLE;
-    if (vkCreateDescriptorSetLayout(dev->device, &ci, NULL, &layout) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateDescriptorSetLayout(bindings=%u) failed", bindingCount);
+    VkResult r = vkCreateDescriptorSetLayout(dev->device, &ci, NULL, &layout);
+    if (r != VK_SUCCESS) {
+        *errOut = vkgen_dup_err("vkCreateDescriptorSetLayout(bindings=%u) failed (VkResult=%d; expected VK_SUCCESS=0)", bindingCount, (int)r);
         return VK_NULL_HANDLE;
     }
     dev->layoutCache[bindingCount].bindingCount = bindingCount;
@@ -181,8 +192,10 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
         plci.pPushConstantRanges = &pcr;
     }
     VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
-    if (vkCreatePipelineLayout(dev->device, &plci, NULL, &pipeLayout) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreatePipelineLayout(bindings=%u pushBytes=%u) failed", bindingCount, pushConstantBytes);
+    VkResult r = vkCreatePipelineLayout(dev->device, &plci, NULL, &pipeLayout);
+    if (r != VK_SUCCESS) {
+        *errOut = vkgen_dup_err("vkCreatePipelineLayout(bindings=%u pushBytes=%u) failed (VkResult=%d; expected VK_SUCCESS=0)",
+                                bindingCount, pushConstantBytes, (int)r);
         return -1;
     }
 
@@ -192,9 +205,10 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
     smci.codeSize = spvWords * sizeof(uint32_t);
     smci.pCode = spv;
     VkShaderModule mod = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(dev->device, &smci, NULL, &mod) != VK_SUCCESS) {
+    r = vkCreateShaderModule(dev->device, &smci, NULL, &mod);
+    if (r != VK_SUCCESS) {
         vkDestroyPipelineLayout(dev->device, pipeLayout, NULL);
-        *errOut = vkgen_dup_err("vkCreateShaderModule(words=%zu) failed", spvWords);
+        *errOut = vkgen_dup_err("vkCreateShaderModule(words=%zu) failed (VkResult=%d; expected VK_SUCCESS=0)", spvWords, (int)r);
         return -1;
     }
 
@@ -207,7 +221,7 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
     pci.stage.pName = "main";
     pci.layout = pipeLayout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    VkResult r = vkCreateComputePipelines(dev->device, VK_NULL_HANDLE, 1, &pci, NULL, &pipe);
+    r = vkCreateComputePipelines(dev->device, VK_NULL_HANDLE, 1, &pci, NULL, &pipe);
     vkDestroyShaderModule(dev->device, mod, NULL);
     if (r != VK_SUCCESS) {
         vkDestroyPipelineLayout(dev->device, pipeLayout, NULL);
@@ -267,10 +281,11 @@ int32_t vkgen_submit_batch(VkGenDevice *dev, const VkGenDispatchOp *ops, int32_t
             dsai.descriptorSetCount = 1;
             dsai.pSetLayouts = &ps->setLayout;
             VkDescriptorSet dset = VK_NULL_HANDLE;
-            if (vkAllocateDescriptorSets(dev->device, &dsai, &dset) != VK_SUCCESS) {
+            VkResult r = vkAllocateDescriptorSets(dev->device, &dsai, &dset);
+            if (r != VK_SUCCESS) {
                 vkEndCommandBuffer(cmd);
                 vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
-                *errOut = vkgen_dup_err("vkAllocateDescriptorSets failed at op %d", idx);
+                *errOut = vkgen_dup_err("vkAllocateDescriptorSets(op=%d) failed (VkResult=%d; expected VK_SUCCESS=0)", idx, (int)r);
                 return -1;
             }
 

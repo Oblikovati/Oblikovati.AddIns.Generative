@@ -2,50 +2,25 @@
 
 package bc
 
-import "math"
+import (
+	"math"
 
-func addVec(a, b [3]float64) [3]float64 {
-	return [3]float64{a[0] + b[0], a[1] + b[1], a[2] + b[2]}
-}
+	"oblikovati.org/generative/generative/voxel"
+)
 
-func subVec(a, b [3]float64) [3]float64 {
-	return [3]float64{a[0] - b[0], a[1] - b[1], a[2] - b[2]}
-}
-
-func scaleVec(a [3]float64, s float64) [3]float64 {
-	return [3]float64{a[0] * s, a[1] * s, a[2] * s}
-}
-
-func dotVec(a, b [3]float64) float64 {
-	return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
-}
-
-func crossVec(a, b [3]float64) [3]float64 {
-	return [3]float64{
-		a[1]*b[2] - a[2]*b[1],
-		a[2]*b[0] - a[0]*b[2],
-		a[0]*b[1] - a[1]*b[0],
-	}
-}
-
-func norm3(a [3]float64) float64 {
-	return math.Sqrt(dotVec(a, a))
-}
+func addVec(a, b [3]float64) [3]float64           { return voxel.Add3(a, b) }
+func subVec(a, b [3]float64) [3]float64           { return voxel.Sub3(a, b) }
+func scaleVec(a [3]float64, s float64) [3]float64 { return voxel.Scale3(a, s) }
+func dotVec(a, b [3]float64) float64              { return voxel.Dot3(a, b) }
+func crossVec(a, b [3]float64) [3]float64         { return voxel.Cross3Vec(a, b) }
+func norm3(a [3]float64) float64                  { return voxel.Norm3(a) }
+func anyPerp(d [3]float64) [3]float64             { return voxel.AnyPerp3(d) }
 
 func normalize3(a [3]float64) [3]float64 {
-	n := norm3(a)
-	if n <= 1e-15 {
+	if norm3(a) <= 1e-15 {
 		return [3]float64{0, 0, 1}
 	}
-	return [3]float64{a[0] / n, a[1] / n, a[2] / n}
-}
-
-func anyPerp(d [3]float64) [3]float64 {
-	ref := [3]float64{1, 0, 0}
-	if math.Abs(d[0]) > 0.85 {
-		ref = [3]float64{0, 1, 0}
-	}
-	return normalize3(crossVec(d, ref))
+	return voxel.Normalize3(a)
 }
 
 // solveSym3 solves a symmetric 3x3 linear system A * x = b with Tikhonov regularization
@@ -107,9 +82,7 @@ func backSub3(m [3][4]float64) [3]float64 {
 	return x
 }
 
-// minEigenSym3 runs Jacobi diagonalization on symmetric 3x3 matrix a and returns
-// the unit eigenvector corresponding to the smallest eigenvalue.
-func minEigenSym3(a [3][3]float64) [3]float64 {
+func diagonalizeSym3(a [3][3]float64) ([3]float64, [3][3]float64) {
 	v := [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}
 	for range 15 {
 		p, q := largestOffDiag(a)
@@ -118,14 +91,30 @@ func minEigenSym3(a [3][3]float64) [3]float64 {
 		}
 		a, v = jacobiRotate(a, v, p, q)
 	}
+	return [3]float64{a[0][0], a[1][1], a[2][2]}, v
+}
+
+func minEigenSym3(a [3][3]float64) [3]float64 {
+	eigs, v := diagonalizeSym3(a)
 	best := 0
-	if a[1][1] < a[best][best] {
+	if eigs[1] < eigs[best] {
 		best = 1
 	}
-	if a[2][2] < a[best][best] {
+	if eigs[2] < eigs[best] {
 		best = 2
 	}
 	return normalize3([3]float64{v[0][best], v[1][best], v[2][best]})
+}
+
+func nullspaceAxesSym3(a [3][3]float64, tol float64) [][3]float64 {
+	eigs, v := diagonalizeSym3(a)
+	var axes [][3]float64
+	for col := range 3 {
+		if math.Abs(eigs[col]) <= tol {
+			axes = append(axes, normalize3([3]float64{v[0][col], v[1][col], v[2][col]}))
+		}
+	}
+	return axes
 }
 
 func largestOffDiag(a [3][3]float64) (int, int) {

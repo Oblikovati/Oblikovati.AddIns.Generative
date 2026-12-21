@@ -12,9 +12,10 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
-// RunSIMPGPU executes the modified-SIMP + 3D conic density filter (filter_3d.comp)
-// + beta-Heaviside projection (heaviside.comp) + GPU compliance/self-weight
-// adjoint sensitivities (sensitivity_simp.comp) + 4-level GPU MGCG loop (#10).
+// RunSIMPGPU executes the modified-SIMP + matrix-free sparse-brick 3D conic
+// density filter (filter_3d.comp) + beta-Heaviside projection (heaviside.comp)
+// + GPU compliance/self-weight adjoint sensitivities (sensitivity_simp.comp) +
+// 4-level GPU MGCG loop (#10).
 //
 //	res, err := dev.RunSIMPGPU(grid, loadCases, cfg)
 func (d *Device) RunSIMPGPU(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error) {
@@ -37,28 +38,43 @@ func (d *Device) RunSIMPGPU(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoad
 }
 
 type gpuFilterBuffers struct {
-	bufRowPtr  BufferHandle
-	bufColIdx  BufferHandle
-	bufWeights BufferHandle
-	bufRowSums BufferHandle
-	handles    []BufferHandle
+	bufPageTable  BufferHandle
+	bufBrickElems BufferHandle
+	bufElemVoxels BufferHandle
+	bufRowSums    BufferHandle
+	brickDims     [3]int
+	radiusVox     int
+	rMinRatio     float32
+	handles       []BufferHandle
 }
 
-func (d *Device) uploadFilterBuffers(flt *cpu.ConicFilter) (*gpuFilterBuffers, error) {
-	n := len(flt.Rows)
-	rowPtr := make([]int32, n+1)
-	var cols []int32
-	var wts []float32
-	sums := make([]float32, n)
-	for i, row := range flt.Rows {
-		sums[i] = float32(flt.RowSums[i])
-		for _, nb := range row {
-			cols = append(cols, nb.Elem)
-			wts = append(wts, float32(nb.W))
-		}
-		rowPtr[i+1] = int32(len(cols))
+func (d *Device) uploadMatrixFreeFilterBuffers(pipes solverPipelines, grid *voxel.BrickGrid, rMinMM float64) (*gpuFilterBuffers, error) {
+	rMin := max(rMinMM, grid.PitchMM*1.01)
+	ratio := rMin / grid.PitchMM
+	radVox := int(math.Ceil(ratio))
+
+	nBricks := len(grid.Bricks)
+	brickElems := make([]int32, max(nBricks*voxel.BrickVoxels, 4))
+	for i := range brickElems {
+		brickElems[i] = -1
 	}
-	fb := &gpuFilterBuffers{}
+	elemVoxels := make([]uint32, 0, grid.ActiveElementCount())
+	for bi := range grid.Bricks {
+		bcCoord := grid.Bricks[bi].Coord
+		for slot, f := range grid.Bricks[bi].Flags {
+			if !voxel.IsSolidElement(f) {
+				continue
+			}
+			eIdx := int32(len(elemVoxels))
+			brickElems[bi*voxel.BrickVoxels+slot] = eIdx
+			vx := uint32(bcCoord.BX*voxel.BrickEdge + slot%voxel.BrickEdge)
+			vy := uint32(bcCoord.BY*voxel.BrickEdge + (slot/voxel.BrickEdge)%voxel.BrickEdge)
+			vz := uint32(bcCoord.BZ*voxel.BrickEdge + slot/(voxel.BrickEdge*voxel.BrickEdge))
+			elemVoxels = append(elemVoxels, vx|(vy<<10)|(vz<<20))
+		}
+	}
+
+	fb := &gpuFilterBuffers{brickDims: grid.BrickDims, radiusVox: radVox, rMinRatio: float32(ratio)}
 	fail := func(err error) (*gpuFilterBuffers, error) {
 		d.freeHandles(fb.handles)
 		return nil, err
@@ -71,28 +87,29 @@ func (d *Device) uploadFilterBuffers(flt *cpu.ConicFilter) (*gpuFilterBuffers, e
 		return h, err
 	}
 	var err error
-	if fb.bufRowPtr, err = alloc(len(rowPtr) * 4); err != nil {
+	if fb.bufPageTable, err = alloc(len(grid.PageTable) * 4); err != nil {
 		return fail(err)
 	}
-	if fb.bufColIdx, err = alloc(len(cols) * 4); err != nil {
+	if fb.bufBrickElems, err = alloc(len(brickElems) * 4); err != nil {
 		return fail(err)
 	}
-	if fb.bufWeights, err = alloc(len(wts) * 4); err != nil {
+	if fb.bufElemVoxels, err = alloc(len(elemVoxels) * 4); err != nil {
 		return fail(err)
 	}
-	if fb.bufRowSums, err = alloc(len(sums) * 4); err != nil {
+	if fb.bufRowSums, err = alloc(len(elemVoxels) * 4); err != nil {
 		return fail(err)
 	}
-	if err := d.UploadInt32(fb.bufRowPtr, rowPtr); err != nil {
+	if err := d.UploadInt32(fb.bufPageTable, grid.PageTable); err != nil {
 		return fail(err)
 	}
-	if err := d.UploadInt32(fb.bufColIdx, cols); err != nil {
+	if err := d.UploadInt32(fb.bufBrickElems, brickElems); err != nil {
 		return fail(err)
 	}
-	if err := d.UploadFloat32(fb.bufWeights, wts); err != nil {
+	if err := d.UploadUint32(fb.bufElemVoxels, elemVoxels); err != nil {
 		return fail(err)
 	}
-	if err := d.UploadFloat32(fb.bufRowSums, sums); err != nil {
+	initOp := makeFilterOp(pipes.filter3D, fb, fb.bufRowSums, fb.bufRowSums, len(elemVoxels), 2)
+	if err := d.SubmitBatch([]DispatchOp{initOp}, DefaultSliceDispatches); err != nil {
 		return fail(err)
 	}
 	return fb, nil
@@ -105,7 +122,7 @@ func (d *Device) freeHandles(hs []BufferHandle) {
 }
 
 func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid, k0 cpu.Stiffness24, flt *cpu.ConicFilter, cases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error) {
-	fb, err := d.uploadFilterBuffers(flt)
+	fb, err := d.uploadMatrixFreeFilterBuffers(pipes, grid, cfg.FilterRadiusMM)
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +239,7 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 	dv32 := make([]float32, nElem)
 
 	for step := 1; step <= steps; step++ {
-		if step > 1 && period > 0 && (step-1)%period == 0 && beta < betaMax {
-			beta = min(beta*2.0, betaMax)
-		}
+		beta = cpu.NextSIMPBeta(step, period, beta, betaMax)
 		if err := d.UploadFloat32(bufRho, f64SliceToF32(rho)); err != nil {
 			return nil, err
 		}
@@ -242,11 +257,6 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 			return nil, err
 		}
 		if err := d.DownloadFloat32(bufModuli, moduli32); err != nil {
-			return nil, err
-		}
-		// Since dc_e = -(dEdPhys_norm * E0) * u^T K0 u + 2 * u^T dfGrav, Upload normalized
-		// dEdPhys_norm (without * E0!) so float32 never overflows, then multiply by E0 * uPeak^2!
-		if err := d.ZeroBuffer(bufDC, nElem*4); err != nil {
 			return nil, err
 		}
 
@@ -295,17 +305,11 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 				accDC[i] += dc32[i] * caseScale
 			}
 		}
-		if err := d.UploadFloat32(bufDC, accDC); err != nil {
-			return nil, err
-		}
 
-		if err := d.DownloadFloat32(bufDC, dc32); err != nil {
-			return nil, err
-		}
 		for i := range nElem {
-			dc32[i] *= dPhys32[i]
+			accDC[i] *= dPhys32[i]
 		}
-		if err := d.UploadFloat32(bufDCChain, dc32); err != nil {
+		if err := d.UploadFloat32(bufDCChain, accDC); err != nil {
 			return nil, err
 		}
 		adjOps := []DispatchOp{
@@ -328,20 +332,27 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 		})
 	}
 
-	rhoHat := make([]float64, nElem)
-	flt.Forward(rho, rhoHat)
-	rhoPhys := make([]float64, nElem)
-	for i, h := range rhoHat {
-		if frozen[i] {
-			rhoPhys[i] = 1.0
-		} else {
-			rhoPhys[i], _ = cpu.HeavisideProject(h, beta, cfg.Eta)
-		}
+	if err := d.UploadFloat32(bufRho, f64SliceToF32(rho)); err != nil {
+		return nil, err
+	}
+	finalOps := []DispatchOp{
+		makeFilterOp(pipes.filter3D, fb, bufRho, bufRhoHat, nElem, 0),
+		makeHeavisideOp(pipes.heaviside, bufRhoHat, bufFrozen, bufRhoPhys, bufDPhys, bufModuli, bufDEdPhys, nElem, beta, cfg.Eta, 1.0, cfg.EminRatio, cfg.Penalty),
+	}
+	if err := d.SubmitBatch(finalOps, DefaultSliceDispatches); err != nil {
+		return nil, err
+	}
+	rhoHat32 := make([]float32, nElem)
+	if err := d.DownloadFloat32(bufRhoHat, rhoHat32); err != nil {
+		return nil, err
+	}
+	if err := d.DownloadFloat32(bufRhoPhys, rhoPhys32); err != nil {
+		return nil, err
 	}
 	return &cpu.SIMPResult{
 		DesignRho:      rho,
-		FilteredRho:    rhoHat,
-		PhysicalRho:    rhoPhys,
+		FilteredRho:    f32SliceToF64(rhoHat32),
+		PhysicalRho:    f32SliceToF64(rhoPhys32),
 		Displacements:  disps,
 		History:        history,
 		FrozenPreserve: frozen,
@@ -349,12 +360,17 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 }
 
 func makeFilterOp(pipe PipelineHandle, fb *gpuFilterBuffers, bufSrc, bufDst BufferHandle, numElems int, mode uint32) DispatchOp {
-	var pc [8]byte
+	var pc [32]byte
 	binary.LittleEndian.PutUint32(pc[0:4], uint32(numElems))
 	binary.LittleEndian.PutUint32(pc[4:8], mode)
+	binary.LittleEndian.PutUint32(pc[8:12], uint32(int32(fb.radiusVox)))
+	binary.LittleEndian.PutUint32(pc[12:16], math.Float32bits(fb.rMinRatio))
+	binary.LittleEndian.PutUint32(pc[16:20], uint32(int32(fb.brickDims[0])))
+	binary.LittleEndian.PutUint32(pc[20:24], uint32(int32(fb.brickDims[1])))
+	binary.LittleEndian.PutUint32(pc[24:28], uint32(int32(fb.brickDims[2])))
 	return DispatchOp{
 		Pipeline:      pipe,
-		Buffers:       []BufferHandle{fb.bufRowPtr, fb.bufColIdx, fb.bufWeights, fb.bufRowSums, bufSrc, bufDst},
+		Buffers:       []BufferHandle{fb.bufPageTable, fb.bufBrickElems, fb.bufElemVoxels, fb.bufRowSums, bufSrc, bufDst},
 		PushConstants: pc[:],
 		GroupX:        uint32((numElems + 63) / 64),
 		GroupY:        1,

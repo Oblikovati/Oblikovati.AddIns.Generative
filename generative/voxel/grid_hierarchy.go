@@ -14,7 +14,11 @@ type roleBVHSet struct {
 	starters  []*BVH
 }
 
-func unionActiveEnvelope(meshes []*WeldedMesh) (lo, hi [3]float64, hasStarter, ok bool) {
+// UnionActiveEnvelope computes the combined bounding box (mm) across all
+// Preserve and StartingShape meshes in meshes (#7, #10).
+//
+//	lo, hi, hasStarter, ok := voxel.UnionActiveEnvelope(meshes)
+func UnionActiveEnvelope(meshes []*WeldedMesh) (lo, hi [3]float64, hasStarter, ok bool) {
 	for _, m := range meshes {
 		if m == nil || (m.Role != model.RolePreserve && m.Role != model.RoleStartingShape) {
 			continue
@@ -90,14 +94,15 @@ func classifyPointCPU(pt [3]float64, band float64, set roleBVHSet, hasStarters b
 	}
 	inPres, presPhi := evalBVHUnion(pt, band, set.preserves)
 	if inPres {
-		return FlagPreserve, min(presPhi, -obsPhi)
+		return FlagPreserve, max(presPhi, -obsPhi)
 	}
 	if hasStarters {
 		inStart, startPhi := evalBVHUnion(pt, band, set.starters)
+		solidPhi := max(min(presPhi, startPhi), -obsPhi)
 		if inStart {
-			return FlagStartingShape, min(startPhi, -obsPhi)
+			return FlagStartingShape, solidPhi
 		}
-		return FlagVoid, min(presPhi, startPhi)
+		return FlagVoid, solidPhi
 	}
 	return FlagDesign, -min(obsPhi, band)
 }
@@ -187,6 +192,10 @@ type symmetrySnapshot struct {
 }
 
 func (g *BrickGrid) snapshotBeforeSymmetry() symmetrySnapshot {
+	band := g.NarrowBandMM
+	if band <= 0 {
+		band = 3.0 * g.PitchMM
+	}
 	return symmetrySnapshot{
 		pageTable: append([]int32(nil), g.PageTable...),
 		bricks:    append([]Brick(nil), g.Bricks...),
@@ -194,7 +203,7 @@ func (g *BrickGrid) snapshotBeforeSymmetry() symmetrySnapshot {
 		voxelDims: g.VoxelDims,
 		originMM:  g.OriginMM,
 		pitchMM:   g.PitchMM,
-		bandMM:    float32(3.0 * g.PitchMM),
+		bandMM:    float32(band),
 	}
 }
 
@@ -220,7 +229,7 @@ func (g *BrickGrid) applyPlanarSymmetry(sp model.SymmetryPlane) {
 	if nLen <= 1e-12 {
 		return
 	}
-	orig := [3]float64{sp.Origin.X * cmToMM, sp.Origin.Y * cmToMM, sp.Origin.Z * cmToMM}
+	orig := [3]float64{sp.Origin.X * CMToMM, sp.Origin.Y * CMToMM, sp.Origin.Z * CMToMM}
 	norm := [3]float64{sp.Normal.X / nLen, sp.Normal.Y / nLen, sp.Normal.Z / nLen}
 	snap := g.snapshotBeforeSymmetry()
 	promoted := g.sweepSymmetryBricks(snap, orig, norm)
@@ -249,14 +258,9 @@ func (g *BrickGrid) symmetrizeExistingBrick(snap symmetrySnapshot, bi int, bc Br
 		lx, ly, lz := slot%BrickEdge, (slot/BrickEdge)%BrickEdge, slot/(BrickEdge*BrickEdge)
 		pt := g.VoxelCenterMM(bc.BX*BrickEdge+lx, bc.BY*BrickEdge+ly, bc.BZ*BrickEdge+lz)
 		mf, mphi := snap.lookupReflected(pt, orig, norm)
-		cur := g.Bricks[bi].Flags[slot]
-		if mf == FlagObstacle && cur != FlagPreserve {
-			g.Bricks[bi].Flags[slot] = FlagObstacle
-			g.Bricks[bi].Phi0MM[slot] = max(g.Bricks[bi].Phi0MM[slot], mphi)
-		} else if mf == FlagPreserve && cur != FlagObstacle {
-			g.Bricks[bi].Flags[slot] = FlagPreserve
-			g.Bricks[bi].Phi0MM[slot] = min(g.Bricks[bi].Phi0MM[slot], mphi)
-		}
+		nf, nphi := mergeSymmetricVoxel(g.Bricks[bi].Flags[slot], g.Bricks[bi].Phi0MM[slot], mf, mphi)
+		g.Bricks[bi].Flags[slot] = nf
+		g.Bricks[bi].Phi0MM[slot] = nphi
 	}
 	g.Bricks[bi].HasActive = brickHasActiveVoxels(g.Bricks[bi].Flags)
 }
@@ -265,17 +269,42 @@ func (g *BrickGrid) symmetrizePrunedBrick(snap symmetrySnapshot, bc BrickCoord, 
 	cb := ClassifiedBrick{Coord: bc}
 	hasRelevant := false
 	for slot := range BrickVoxels {
-		cb.Phi0MM[slot] = snap.bandMM
 		lx, ly, lz := slot%BrickEdge, (slot/BrickEdge)%BrickEdge, slot/(BrickEdge*BrickEdge)
 		pt := g.VoxelCenterMM(bc.BX*BrickEdge+lx, bc.BY*BrickEdge+ly, bc.BZ*BrickEdge+lz)
 		mf, mphi := snap.lookupReflected(pt, orig, norm)
-		if mf == FlagPreserve || mf == FlagObstacle {
-			cb.Flags[slot] = mf
-			cb.Phi0MM[slot] = mphi
+		nf, nphi := mergeSymmetricVoxel(FlagVoid, snap.bandMM, mf, mphi)
+		cb.Flags[slot] = nf
+		cb.Phi0MM[slot] = nphi
+		if nf != FlagVoid {
 			hasRelevant = true
 		}
 	}
 	return cb, hasRelevant
+}
+
+func mergeSymmetricVoxel(curFlag VoxelFlag, curPhi float32, mirFlag VoxelFlag, mirPhi float32) (VoxelFlag, float32) {
+	if curFlag == FlagObstacle || mirFlag == FlagObstacle {
+		return FlagObstacle, pickRolePhi(curFlag, curPhi, mirFlag, mirPhi, FlagObstacle, true)
+	}
+	for _, role := range [3]VoxelFlag{FlagPreserve, FlagStartingShape, FlagDesign} {
+		if curFlag == role || mirFlag == role {
+			return role, pickRolePhi(curFlag, curPhi, mirFlag, mirPhi, role, false)
+		}
+	}
+	return FlagVoid, min(curPhi, mirPhi)
+}
+
+func pickRolePhi(fA VoxelFlag, phiA float32, fB VoxelFlag, phiB float32, target VoxelFlag, preferMax bool) float32 {
+	if fA == target && fB == target {
+		if preferMax {
+			return max(phiA, phiB)
+		}
+		return min(phiA, phiB)
+	}
+	if fA == target {
+		return phiA
+	}
+	return phiB
 }
 
 func (g *BrickGrid) prunePureObstacleBricks() {

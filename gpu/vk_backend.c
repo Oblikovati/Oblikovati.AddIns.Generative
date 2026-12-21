@@ -142,9 +142,11 @@ void vkgen_record_barrier2(VkCommandBuffer cmd) {
     memset(&mb, 0, sizeof(mb));
     mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    mb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT |
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    mb.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                       VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
 
     VkDependencyInfo dep;
     memset(&dep, 0, sizeof(dep));
@@ -161,26 +163,29 @@ int vkgen_begin_single_cmd(VkGenDevice *dev, VkCommandBuffer *cmdOut, char **err
     cbai.commandPool = dev->cmdPool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(dev->device, &cbai, cmdOut) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkAllocateCommandBuffers failed (expected valid commandPool)");
+    VkResult r = vkAllocateCommandBuffers(dev->device, &cbai, cmdOut);
+    if (r != VK_SUCCESS) {
+        *errOut = vkgen_dup_err("vkAllocateCommandBuffers failed (VkResult=%d; expected VK_SUCCESS=0)", (int)r);
         return 0;
     }
     VkCommandBufferBeginInfo begin;
     memset(&begin, 0, sizeof(begin));
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkBeginCommandBuffer(*cmdOut, &begin) != VK_SUCCESS) {
+    r = vkBeginCommandBuffer(*cmdOut, &begin);
+    if (r != VK_SUCCESS) {
         vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, cmdOut);
-        *errOut = vkgen_dup_err("vkBeginCommandBuffer failed (expected VK_SUCCESS)");
+        *errOut = vkgen_dup_err("vkBeginCommandBuffer failed (VkResult=%d; expected VK_SUCCESS=0)", (int)r);
         return 0;
     }
     return 1;
 }
 
 int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut) {
-    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+    VkResult r = vkEndCommandBuffer(cmd);
+    if (r != VK_SUCCESS) {
         vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
-        *errOut = vkgen_dup_err("vkEndCommandBuffer failed (expected VK_SUCCESS)");
+        *errOut = vkgen_dup_err("vkEndCommandBuffer failed (VkResult=%d; expected VK_SUCCESS=0)", (int)r);
         return 0;
     }
     VkSubmitInfo si;
@@ -188,7 +193,7 @@ int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut) {
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    VkResult r = vkQueueSubmit(dev->queue, 1, &si, VK_NULL_HANDLE);
+    r = vkQueueSubmit(dev->queue, 1, &si, VK_NULL_HANDLE);
     if (r == VK_SUCCESS) {
         r = vkQueueWaitIdle(dev->queue);
     }

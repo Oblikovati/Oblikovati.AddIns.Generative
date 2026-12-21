@@ -168,6 +168,14 @@ func distributeExactTorqueCouple(dst *AssembledLoadCase, grid *voxel.BrickGrid, 
 // applyBearingLoad applies a compressive sinusoidal pin distribution
 // p(theta) = (4 F / (pi D L)) max(0, cos(theta)) over the loaded 180° half-cylinder,
 // normalized discretely so sum f_i = F and moment passes through the exact bore axis midpoint (#8).
+type bearingTraction struct {
+	rawF       [][3]float64
+	rawSum     [3]float64
+	appliedF   [3]float64
+	scale      float64
+	activeArea float64
+}
+
 func applyBearingLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, ld model.StructuralLoad, eval NormalEvaluator) {
 	appliedF := rawLoadVector(ld.Direction, ld.Magnitude)
 	fMag := norm3(appliedF)
@@ -176,31 +184,32 @@ func applyBearingLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []f
 	}
 	fUnit := scaleVec(appliedF, 1.0/fMag)
 	rawF, rawSum, activeArea := computeRawBearingTractions(targets, resolveTargetNormals(grid, ld.BodyID, ld.FaceKey, targets, eval), fUnit)
-	if proj := dotVec(rawSum, fUnit); proj <= 1e-12 {
+	proj := dotVec(rawSum, fUnit)
+	if proj <= 1e-12 {
 		applyForceLoad(dst, grid, targets, samples, ld)
 		return
-	} else {
-		finishBearingAssembly(dst, grid, targets, samples, rawF, rawSum, appliedF, fMag/proj, activeArea, ld)
 	}
+	bt := bearingTraction{rawF: rawF, rawSum: rawSum, appliedF: appliedF, scale: fMag / proj, activeArea: activeArea}
+	finishBearingAssembly(dst, grid, targets, samples, bt, ld)
 }
 
-func finishBearingAssembly(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, rawF [][3]float64, rawSum, appliedF [3]float64, scale, activeArea float64, ld model.StructuralLoad) {
-	gotMom := distributeNormalizedBearing(dst, grid, targets, rawF, rawSum, appliedF, scale, activeArea)
-	wantMom := crossVec(surfaceSampleCentroid(samples), appliedF)
+func finishBearingAssembly(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, bt bearingTraction, ld model.StructuralLoad) {
+	gotMom := distributeNormalizedBearing(dst, grid, targets, bt)
+	wantMom := crossVec(surfaceSampleCentroid(samples), bt.appliedF)
 	if couple := subVec(wantMom, gotMom); norm3(couple) > 1e-13 {
 		distributeExactTorqueCouple(dst, grid, targets, couple)
 	}
-	recordAnalyticExpected(dst, appliedF, wantMom)
-	recordSampledArrows(dst, grid, targets, appliedF, ld.Magnitude, ld.Kind)
+	recordAnalyticExpected(dst, bt.appliedF, wantMom)
+	recordSampledArrows(dst, grid, targets, bt.appliedF, ld.Magnitude, ld.Kind)
 }
 
-func distributeNormalizedBearing(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, rawF [][3]float64, rawSum, appliedF [3]float64, scale, activeArea float64) [3]float64 {
-	drift := subVec(appliedF, scaleVec(rawSum, scale))
-	invArea := 1.0 / math.Max(activeArea, 1e-12)
+func distributeNormalizedBearing(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, bt bearingTraction) [3]float64 {
+	drift := subVec(bt.appliedF, scaleVec(bt.rawSum, bt.scale))
+	invArea := 1.0 / math.Max(bt.activeArea, 1e-12)
 	var mom [3]float64
 	for i, t := range targets {
-		if norm3(rawF[i]) > 0 {
-			fi := addVec(scaleVec(rawF[i], scale), scaleVec(drift, t.area*invArea))
+		if norm3(bt.rawF[i]) > 0 {
+			fi := addVec(scaleVec(bt.rawF[i], bt.scale), scaleVec(drift, t.area*invArea))
 			addNodalForce(dst, t.nodeID, fi)
 			mom = addVec(mom, crossVec(grid.NodeCoords[t.nodeID], fi))
 		}

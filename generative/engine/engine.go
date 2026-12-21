@@ -12,8 +12,11 @@ import (
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
+	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/preview"
 	"oblikovati.org/generative/generative/solver"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
@@ -21,10 +24,16 @@ import (
 
 const eventQueueDepth = 64
 
+type faceTargetRef struct {
+	bodyKey string
+	faceKey string
+}
+
 type targetDraft struct {
 	role     model.BodyRole
 	bodyKey  string
 	faceKeys []string
+	faceRefs []faceTargetRef
 	offsetMM float64
 }
 
@@ -71,6 +80,7 @@ type Engine struct {
 	inspectorVisible bool
 	monitorVisible   bool
 	previewActive    bool
+	lastPreviewMesh  preview.Mesh
 	themeKind        types.ThemeKind
 	activeLoadCaseID string
 	drafts           panelDrafts
@@ -259,14 +269,32 @@ func (e *Engine) isClosed() bool {
 
 func (e *Engine) enterEnvironment(entering bool) error {
 	e.mu.Lock()
-	e.inEnv = entering
-	e.inspectorVisible = entering
-	e.monitorVisible = false
+	e.inEnv, e.inspectorVisible, e.monitorVisible = entering, entering, false
+	wasPreview := e.previewActive
+	if !entering {
+		e.previewActive, e.lastPreviewMesh = false, preview.Mesh{}
+	}
 	e.mu.Unlock()
 	if entering {
 		return e.syncWorkbench()
 	}
+	e.clearViewportOverlaysOnExit(wasPreview)
 	return nil
+}
+
+func (e *Engine) clearViewportOverlaysOnExit(wasPreview bool) {
+	if wasPreview {
+		_, err := e.client.Commands().SetState(wire.SetCommandStateArgs{ID: ui.CmdPreviewer, Active: false})
+		e.logIfErr("reset previewer toggle on exit", err)
+		e.logIfErr("delete preview mesh on exit", e.client.Graphics().Delete(preview.PreviewGraphicsID))
+	}
+	e.logIfErr("clear boundary glyphs on exit", bc.ClearBoundaryGlyphs(e.client))
+}
+
+func (e *Engine) logIfErr(action string, err error) {
+	if err != nil {
+		e.logger.Warn("generative: "+action, "err", err)
+	}
 }
 
 func isGenerativeEnv(id string) bool {

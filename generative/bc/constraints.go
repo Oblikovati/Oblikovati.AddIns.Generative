@@ -9,6 +9,7 @@ package bc
 
 import (
 	"fmt"
+	"log/slog"
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/wire"
@@ -16,7 +17,7 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
-const cmToMM = 10.0
+const cmToMM = voxel.CMToMM
 
 // Mat3 is a symmetric or general 3x3 nodal projection matrix in row-major order.
 type Mat3 [9]float64
@@ -37,6 +38,7 @@ type NormalEvaluator interface {
 // on the Oblikovati host (#8).
 type HostNormalEvaluator struct {
 	Client *client.Client
+	Logger *slog.Logger
 }
 
 // ClosestNormals batch-projects pointsMM onto faceKey and evaluates outward unit normals.
@@ -46,23 +48,35 @@ func (h HostNormalEvaluator) ClosestNormals(bodyKey, faceKey string, pointsMM []
 	if h.Client == nil || len(pointsMM) == 0 {
 		return nil, nil
 	}
-	flatCM := make([]float64, len(pointsMM)*3)
-	for i, p := range pointsMM {
-		flatCM[3*i], flatCM[3*i+1], flatCM[3*i+2] = p[0]/cmToMM, p[1]/cmToMM, p[2]/cmToMM
-	}
 	cp, err := h.Client.Body().FaceEvaluate(wire.FaceEvaluateArgs{
-		BodyKey: bodyKey, FaceKey: faceKey, Mode: wire.FaceEvalClosestPoint, Inputs: flatCM,
+		BodyKey: bodyKey, FaceKey: faceKey, Mode: wire.FaceEvalClosestPoint, Inputs: flattenPointsCM(pointsMM),
 	})
 	if err != nil || len(cp.UVs) != len(pointsMM)*2 {
+		h.logFallback(bodyKey, faceKey, err)
 		return nil, err
 	}
 	nm, err := h.Client.Body().FaceEvaluate(wire.FaceEvaluateArgs{
 		BodyKey: bodyKey, FaceKey: faceKey, Mode: wire.FaceEvalNormalAtParam, Inputs: cp.UVs,
 	})
 	if err != nil || len(nm.Normals) != len(pointsMM)*3 {
+		h.logFallback(bodyKey, faceKey, err)
 		return nil, err
 	}
 	return unpackUnitNormals(nm.Normals), nil
+}
+
+func flattenPointsCM(pointsMM [][3]float64) []float64 {
+	flatCM := make([]float64, len(pointsMM)*3)
+	for i, p := range pointsMM {
+		flatCM[3*i], flatCM[3*i+1], flatCM[3*i+2] = p[0]/cmToMM, p[1]/cmToMM, p[2]/cmToMM
+	}
+	return flatCM
+}
+
+func (h HostNormalEvaluator) logFallback(bodyKey, faceKey string, err error) {
+	if h.Logger != nil && err != nil {
+		h.Logger.Warn("bc: FaceEvaluate failed; degrading to welded facet normals", "bodyKey", bodyKey, "faceKey", faceKey, "err", err)
+	}
 }
 
 func unpackUnitNormals(flat []float64) [][3]float64 {
@@ -80,12 +94,15 @@ type ConstraintNode struct {
 	Projector Mat3
 }
 
-// CoupledGroup constrains a set of face nodes to an exact orthonormal subspace
-// (such as the <= 3-DOF rigid-rotation subspace {theta_R x (x_i - x_R)} of an
-// unlocked Remote Constraint; #8).
+// CoupledMode is one orthonormal rigid-rotation displacement mode over CoupledGroup.Nodes.
+type CoupledMode [][3]float64
+
+// CoupledGroup constrains a disjoint set of face nodes to an exact orthonormal
+// subspace (such as the <= 3-DOF rigid-rotation subspace {theta_R x (x_i - x_R)}
+// of an unlocked Remote Constraint; #8).
 type CoupledGroup struct {
 	Nodes []int32
-	Basis [][][3]float64
+	Basis []CoupledMode
 }
 
 // ConstraintSet holds per-node 3x3 orthogonal projectors P_i and any multi-node
@@ -163,20 +180,38 @@ func AssembleConstraints(grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedM
 	if grid == nil {
 		return nil, fmt.Errorf("bc: AssembleConstraints got grid=nil (expected non-nil *voxel.BrickGrid)")
 	}
-	n := len(grid.NodeCoords)
-	cs := &ConstraintSet{Projectors: make([]Mat3, n), DiagProjectors: make([]Mat3, n)}
-	for i := range n {
-		cs.Projectors[i], cs.DiagProjectors[i] = IdentityMat3, IdentityMat3
-	}
+	cs := newIdentityConstraintSet(len(grid.NodeCoords))
 	for _, sc := range specs {
-		if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval); err != nil {
-			return nil, err
+		if !isUnlockedRemote(sc) {
+			if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	claimed := make(map[int32]bool)
+	for _, sc := range specs {
+		if isUnlockedRemote(sc) {
+			if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval, claimed); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return cs, nil
 }
 
-func applySingleConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, sc model.StructuralConstraint, eval NormalEvaluator) error {
+func newIdentityConstraintSet(n int) *ConstraintSet {
+	cs := &ConstraintSet{Projectors: make([]Mat3, n), DiagProjectors: make([]Mat3, n)}
+	for i := range n {
+		cs.Projectors[i], cs.DiagProjectors[i] = IdentityMat3, IdentityMat3
+	}
+	return cs
+}
+
+func isUnlockedRemote(sc model.StructuralConstraint) bool {
+	return sc.Kind == model.ConstraintRemote && sc.LockRotations != nil && !*sc.LockRotations
+}
+
+func applySingleConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, sc model.StructuralConstraint, eval NormalEvaluator, claimed map[int32]bool) error {
 	targets, samples, err := findFaceTargetNodes(grid, mesh, sc.BodyID, sc.FaceKey)
 	if err != nil {
 		return err
@@ -189,7 +224,7 @@ func applySingleConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel
 	case model.ConstraintPin:
 		applyPinProjectors(cs, grid, sc, targets, samples)
 	case model.ConstraintRemote:
-		applyRemoteConstraint(cs, grid, sc, targets)
+		applyRemoteConstraint(cs, grid, sc, targets, claimed)
 	default:
 		return fmt.Errorf("bc: unknown constraint kind %q on %q (expected fixed|frictionless|pin|remote)", sc.Kind, sc.ID)
 	}
@@ -240,18 +275,14 @@ func buildPinProjector(er, et, ez [3]float64, lockRad, lockAx, lockTan bool) Mat
 	return p
 }
 
-func applyRemoteConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch) {
-	lockRot := sc.LockRotations == nil || *sc.LockRotations
-	if lockRot {
+func applyRemoteConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch, claimed map[int32]bool) {
+	if !isUnlockedRemote(sc) {
 		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
 		return
 	}
 	xr := [3]float64{sc.RemotePointMM.X, sc.RemotePointMM.Y, sc.RemotePointMM.Z}
-	nodes, rawCols := buildRemoteRotationColumns(cs, grid, targets, xr, sc.Kind)
-	basis := orthonormalizeCoupledBasis(rawCols)
-	if len(basis) == 0 {
-		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
-		return
+	nodes, basis := buildCompatibleRemoteGroup(cs, grid, targets, xr, sc.Kind, claimed)
+	if len(nodes) > 0 && len(basis) > 0 {
+		cs.CoupledGroups = append(cs.CoupledGroups, CoupledGroup{Nodes: nodes, Basis: basis})
 	}
-	cs.CoupledGroups = append(cs.CoupledGroups, CoupledGroup{Nodes: nodes, Basis: basis})
 }

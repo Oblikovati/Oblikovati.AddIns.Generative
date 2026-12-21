@@ -49,7 +49,7 @@ func executeSIMPLoop(grid *voxel.BrickGrid, k0 Stiffness24, flt *ConicFilter, ca
 	history := make([]SIMPStepLog, 0, steps)
 
 	for step := 1; step <= steps; step++ {
-		beta = nextBeta(step, period, beta, betaMax)
+		beta = NextSIMPBeta(step, period, beta, betaMax)
 		logEntry, err := runOneSIMPStep(step, grid, k0, flt, cases, buf, cfg, eMin, beta, volTarget)
 		if err != nil {
 			return nil, err
@@ -63,7 +63,10 @@ func executeSIMPLoop(grid *voxel.BrickGrid, k0 Stiffness24, flt *ConicFilter, ca
 	}, nil
 }
 
-func nextBeta(step, period int, beta, betaMax float64) float64 {
+// NextSIMPBeta advances the Heaviside threshold continuation steepness beta on step boundaries.
+//
+//	beta := cpu.NextSIMPBeta(step, 8, 1.0, 8.0)
+func NextSIMPBeta(step, period int, beta, betaMax float64) float64 {
 	if step > 1 && period > 0 && (step-1)%period == 0 && beta < betaMax {
 		return min(beta*2.0, betaMax)
 	}

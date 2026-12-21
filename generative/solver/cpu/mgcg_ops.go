@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"sort"
 
 	"oblikovati.org/generative/generative/bc"
 )
@@ -236,14 +237,28 @@ func solveCoarsest(op *LevelOperator, rhs, x []float64, cfg SolveConfig) {
 	chebyshevSmooth(op, rhs, x, 0.48, max(cfg.SmoothIters*8, 16))
 }
 
+const maxCoarseCholeskyFlopWeight = 2_000_000_000
+
 func buildCoarseCholesky(op *LevelOperator) *denseCholesky {
 	n := len(op.Level.NodeCoords) * 3
 	if n == 0 {
 		return nil
 	}
-	bw := computeMatrixBandwidth(op)
+	old2New := orderNodesAlongLongestAxis(op.Level.NodeCoords)
+	bw := computeMatrixBandwidth(op, old2New)
+	if int64(n)*int64(bw)*int64(bw) > maxCoarseCholeskyFlopWeight {
+		return nil
+	}
 	ld := bw + 1
-	band := assembleBandedProjectedMatrix(op, n, ld)
+	band := assembleBandedProjectedMatrix(op, old2New, n, ld)
+	regularizeBandedDiagonal(band, n, ld)
+	if !bandedCholeskyInPlace(band, n, bw, ld) {
+		return nil
+	}
+	return &denseCholesky{n: n, bw: bw, ld: ld, lMat: band, old2New: old2New}
+}
+
+func regularizeBandedDiagonal(band []float64, n, ld int) {
 	diagMax := 0.0
 	for i := range n {
 		diagMax = max(diagMax, band[i*ld])
@@ -252,33 +267,65 @@ func buildCoarseCholesky(op *LevelOperator) *denseCholesky {
 	for i := range n {
 		band[i*ld] += reg
 	}
-	if !bandedCholeskyInPlace(band, n, bw, ld) {
-		return nil
-	}
-	return &denseCholesky{n: n, bw: bw, ld: ld, lMat: band}
 }
 
-func computeMatrixBandwidth(op *LevelOperator) int {
+func orderNodesAlongLongestAxis(coords [][3]float64) []int {
+	a0, a1, a2 := sortedSpanAxes(coords)
+	order := make([]int, len(coords))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(i, j int) bool {
+		pi, pj := coords[order[i]], coords[order[j]]
+		if pi[a0] != pj[a0] {
+			return pi[a0] < pj[a0]
+		}
+		if pi[a1] != pj[a1] {
+			return pi[a1] < pj[a1]
+		}
+		return pi[a2] < pj[a2]
+	})
+	old2New := make([]int, len(coords))
+	for newIdx, oldIdx := range order {
+		old2New[oldIdx] = newIdx
+	}
+	return old2New
+}
+
+func sortedSpanAxes(coords [][3]float64) (int, int, int) {
+	lo, hi := coords[0], coords[0]
+	for _, p := range coords[1:] {
+		for a := range 3 {
+			lo[a], hi[a] = min(lo[a], p[a]), max(hi[a], p[a])
+		}
+	}
+	axes := [3]int{0, 1, 2}
+	sort.Slice(axes[:], func(i, j int) bool { return (hi[axes[i]] - lo[axes[i]]) > (hi[axes[j]] - lo[axes[j]]) })
+	return axes[0], axes[1], axes[2]
+}
+
+func computeMatrixBandwidth(op *LevelOperator, old2New []int) int {
 	bw := 2
 	for _, corners := range op.Level.ElemNodes {
-		lo, hi := corners[0], corners[0]
+		lo, hi := old2New[corners[0]], old2New[corners[0]]
 		for _, c := range corners[1:] {
-			lo, hi = min(lo, c), max(hi, c)
+			nc := old2New[c]
+			lo, hi = min(lo, nc), max(hi, nc)
 		}
-		bw = max(bw, int(hi-lo)*3+2)
+		bw = max(bw, (hi-lo)*3+2)
 	}
 	return bw
 }
 
-func assembleBandedProjectedMatrix(op *LevelOperator, n, ld int) []float64 {
+func assembleBandedProjectedMatrix(op *LevelOperator, old2New []int, n, ld int) []float64 {
 	band := make([]float64, n*ld)
 	for eIdx, corners := range op.Level.ElemNodes {
 		if eMod := op.ModuliMPa[eIdx]; eMod > 0 {
-			scatterElemToBand(band, ld, &op.K0, corners, op.Projectors, eMod)
+			scatterElemToBand(band, ld, &op.K0, corners, old2New, op.Projectors, eMod)
 		}
 	}
-	for nid, p := range op.Projectors {
-		b := 3 * nid
+	for oldNid, p := range op.Projectors {
+		b := 3 * old2New[oldNid]
 		for r := range 3 {
 			for c := 0; c <= r; c++ {
 				comp := -p[3*r+c]
@@ -292,11 +339,12 @@ func assembleBandedProjectedMatrix(op *LevelOperator, n, ld int) []float64 {
 	return band
 }
 
-func scatterElemToBand(band []float64, ld int, k0 *Stiffness24, corners [8]int32, projs []bc.Mat3, eMod float64) {
+func scatterElemToBand(band []float64, ld int, k0 *Stiffness24, corners [8]int32, old2New []int, projs []bc.Mat3, eMod float64) {
 	for ci, ni := range corners {
 		for cj, nj := range corners {
-			if nj <= ni {
-				scatterProjectedPairToBand(band, ld, k0, int(ni), int(nj), ci, cj, projs[ni], projs[nj], eMod)
+			pni, pnj := old2New[ni], old2New[nj]
+			if pnj <= pni {
+				scatterProjectedPairToBand(band, ld, k0, pni, pnj, ci, cj, projs[ni], projs[nj], eMod)
 			}
 		}
 	}
@@ -346,23 +394,41 @@ func updateBandedColumn(band []float64, j, iEnd, ld int, invDiag float64) {
 }
 
 func (c *denseCholesky) solve(b, x []float64) {
+	pb := permuteDOFsForward(b, c.old2New)
+	px := make([]float64, c.n)
+	c.solvePermuted(pb, px)
+	permuteDOFsBackward(px, x, c.old2New)
+}
+
+func (c *denseCholesky) solvePermuted(b, x []float64) {
 	y := make([]float64, c.n)
 	for i := range c.n {
-		s := b[i]
-		kStart := max(0, i-c.bw)
-		rowOff := i * c.ld
-		for k := kStart; k < i; k++ {
+		s, rowOff := b[i], i*c.ld
+		for k := max(0, i-c.bw); k < i; k++ {
 			s -= c.lMat[rowOff+(i-k)] * y[k]
 		}
 		y[i] = s / c.lMat[rowOff]
 	}
 	for i := c.n - 1; i >= 0; i-- {
-		s := y[i]
-		kEnd := min(c.n, i+c.bw+1)
+		s, kEnd := y[i], min(c.n, i+c.bw+1)
 		for k := i + 1; k < kEnd; k++ {
 			s -= c.lMat[k*c.ld+(k-i)] * x[k]
 		}
 		x[i] = s / c.lMat[i*c.ld]
+	}
+}
+
+func permuteDOFsForward(src []float64, old2New []int) []float64 {
+	dst := make([]float64, len(src))
+	for oldNid, newNid := range old2New {
+		copy(dst[3*newNid:3*newNid+3], src[3*oldNid:3*oldNid+3])
+	}
+	return dst
+}
+
+func permuteDOFsBackward(src, dst []float64, old2New []int) {
+	for oldNid, newNid := range old2New {
+		copy(dst[3*oldNid:3*oldNid+3], src[3*newNid:3*newNid+3])
 	}
 }
 

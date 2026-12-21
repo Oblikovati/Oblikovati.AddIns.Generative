@@ -6,9 +6,13 @@
 // adjusts loads and obstacles (M2-F10 #10).
 package preview
 
-import "math"
+import (
+	"math"
 
-const cmToMM = 10.0
+	"oblikovati.org/generative/generative/voxel"
+)
+
+const cmToMM = voxel.CMToMM
 
 // Mesh holds an extracted Marching-Cubes triangle surface in host database units (cm).
 type Mesh struct {

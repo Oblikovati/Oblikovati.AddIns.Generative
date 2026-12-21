@@ -67,7 +67,11 @@ func AssembleLoadCase(grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedMesh
 //	cases, err := bc.AssembleAllLoadCases(grid, meshes, study, study.Materials[0], nil)
 func AssembleAllLoadCases(grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedMesh, study *model.Study, mat model.MaterialCandidate, eval NormalEvaluator) ([]*AssembledLoadCase, error) {
 	if study == nil || len(study.LoadCases) == 0 {
-		return nil, fmt.Errorf("bc: study has 0 LoadCases (expected >= 1)")
+		nCases := 0
+		if study != nil {
+			nCases = len(study.LoadCases)
+		}
+		return nil, fmt.Errorf("bc: invalid study=%v loadCases=%d (expected non-nil *model.Study with >= 1 LoadCase)", study != nil, nCases)
 	}
 	out := make([]*AssembledLoadCase, len(study.LoadCases))
 	for i, lc := range study.LoadCases {

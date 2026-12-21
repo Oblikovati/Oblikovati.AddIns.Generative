@@ -27,7 +27,7 @@ func (d *Device) SolveElasticityMGCG(grid *voxel.BrickGrid, k0 cpu.Stiffness24, 
 	if mgLevels <= 0 {
 		mgLevels = 4
 	}
-	maxE := maxSliceVal(elemModuliMPa, 1.0)
+	maxE := cpu.MaxPositiveModulus(elemModuliMPa, 1.0)
 	scaledModuli := make([]float64, len(elemModuliMPa))
 	for i, e := range elemModuliMPa {
 		scaledModuli[i] = e / maxE
@@ -43,19 +43,6 @@ func (d *Device) SolveElasticityMGCG(grid *voxel.BrickGrid, k0 cpu.Stiffness24, 
 	defer d.freeLevelBuffers(levels)
 
 	return d.runGPUMGCG(pipes, levels, rhs, maxE, cfg)
-}
-
-func maxSliceVal(s []float64, fallback float64) float64 {
-	m := 0.0
-	for _, v := range s {
-		if v > m {
-			m = v
-		}
-	}
-	if m <= 0 {
-		return fallback
-	}
-	return m
 }
 
 func (d *Device) runGPUMGCG(pipes solverPipelines, levels []*gpuLevelBuffers, rhs []float64, eScale float64, cfg cpu.SolveConfig) ([]float64, cpu.SolveStats, error) {
@@ -116,7 +103,7 @@ func (d *Device) runGPUMGCG(pipes solverPipelines, levels []*gpuLevelBuffers, rh
 	if err := d.UploadFloat32(bufR, f64SliceToF32(scaledRhs)); err != nil {
 		return nil, cpu.SolveStats{}, err
 	}
-	if err := d.applyGPUPreconditioner(pipes, levels, bufR, bufZ, cfg); err != nil {
+	if err := d.applyGPUPreconditioner(pipes, levels, bufR, bufZ, bufAp, cfg); err != nil {
 		return nil, cpu.SolveStats{}, err
 	}
 	if err := d.gpuVectorCopy(pipes, bufZ, bufP, bufPart, nDOF); err != nil {
@@ -157,7 +144,7 @@ func (d *Device) runGPUMGCG(pipes solverPipelines, levels []*gpuLevelBuffers, rh
 			itersDone = it
 			break
 		}
-		if err := d.applyGPUPreconditioner(pipes, levels, bufR, bufZ, cfg); err != nil {
+		if err := d.applyGPUPreconditioner(pipes, levels, bufR, bufZ, bufAp, cfg); err != nil {
 			return nil, cpu.SolveStats{}, err
 		}
 		rzNew, err := d.gpuDot64(pipes, bufR, bufZ, bufPart, nDOF)
@@ -194,18 +181,17 @@ func (d *Device) runGPUMGCG(pipes solverPipelines, levels []*gpuLevelBuffers, rh
 	return u64, cpu.SolveStats{Iterations: itersDone, RelResidual: rel, Compliance: comp}, nil
 }
 
-func (d *Device) applyGPUPreconditioner(pipes solverPipelines, levels []*gpuLevelBuffers, bufR, bufZ BufferHandle, cfg cpu.SolveConfig) error {
+func (d *Device) applyGPUPreconditioner(pipes solverPipelines, levels []*gpuLevelBuffers, bufR, bufZ, bufScratchAx BufferHandle, cfg cpu.SolveConfig) error {
 	fine := levels[0]
 	if len(levels) == 1 {
-		ops := []DispatchOp{makeSmoothOp(pipes.smooth, bufR, fine.bufAx, fine.bufInvDiag, fine.bufProj, bufZ, fine.numNodes, 2, 1.0)}
+		ops := []DispatchOp{makeSmoothOp(pipes.smooth, bufR, bufScratchAx, fine.bufInvDiag, fine.bufProj, bufZ, fine.numNodes, 2, 1.0)}
 		if fine.numCoupled > 0 {
 			ops = append(ops, makeRemoteCoupleOp(pipes.remoteCouple, fine, bufZ, bufZ, 0))
 		}
 		return d.SubmitBatch(ops, DefaultSliceDispatches)
 	}
-	if err := d.gpuVectorCopy(pipes, bufR, fine.bufRhs, fine.bufAx, fine.numNodes*3); err != nil {
-		return err
-	}
+	// Alias fine V-cycle vectors directly onto outer CG buffers (saves 144 MB at 12M DOFs!).
+	fine.bufRhs, fine.bufX, fine.bufAx = bufR, bufZ, bufScratchAx
 	if err := d.ZeroBuffer(fine.bufX, fine.numNodes*3*4); err != nil {
 		return err
 	}
@@ -213,11 +199,9 @@ func (d *Device) applyGPUPreconditioner(pipes solverPipelines, levels []*gpuLeve
 		return err
 	}
 	if fine.numCoupled > 0 {
-		if err := d.SubmitBatch([]DispatchOp{makeRemoteCoupleOp(pipes.remoteCouple, fine, fine.bufX, fine.bufX, 0)}, DefaultSliceDispatches); err != nil {
-			return err
-		}
+		return d.SubmitBatch([]DispatchOp{makeRemoteCoupleOp(pipes.remoteCouple, fine, fine.bufX, fine.bufX, 0)}, DefaultSliceDispatches)
 	}
-	return d.gpuVectorCopy(pipes, fine.bufX, bufZ, fine.bufAx, fine.numNodes*3)
+	return nil
 }
 
 func appendLevelMatVecOps(ops []DispatchOp, pipes solverPipelines, lvl *gpuLevelBuffers, bufX, bufY BufferHandle) []DispatchOp {
@@ -368,7 +352,7 @@ func makeProlongOp(pipe PipelineHandle, coarse, fine *gpuLevelBuffers, bufErrCoa
 	binary.LittleEndian.PutUint32(pc[:], uint32(fine.numNodes))
 	return DispatchOp{
 		Pipeline:      pipe,
-		Buffers:       []BufferHandle{coarse.bufProlF2C, coarse.bufProlWts, fine.bufProj, bufErrCoarse, bufXFine},
+		Buffers:       []BufferHandle{coarse.bufProlRowPtr, coarse.bufProlIds, coarse.bufProlWts, fine.bufProj, bufErrCoarse, bufXFine},
 		PushConstants: pc[:],
 		GroupX:        uint32((fine.numNodes + 63) / 64),
 		GroupY:        1,

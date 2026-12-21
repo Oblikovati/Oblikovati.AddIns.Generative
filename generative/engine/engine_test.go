@@ -94,6 +94,7 @@ func TestEngineInteractiveEnvironmentAndTaskPanels(t *testing.T) {
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskAssignRoleID, Accepted: true}))
 	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: space.CtrlSimplifyRefs, Refs: []string{"B1"}}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskSimplifyID, Accepted: true}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: "refs:obstacle", Refs: []string{"B1"}}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlOffsetMM, Value: "3.0"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskObstacleOffsetID, Accepted: true}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryKind, Value: "cyclic"}))

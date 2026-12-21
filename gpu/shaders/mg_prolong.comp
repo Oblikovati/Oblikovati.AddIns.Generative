@@ -1,41 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 #version 450
 
-/* mg_prolong.comp (M2-F10 #10): Trilinear prolongation from coarse error e_coarse
- * onto fine grid solution x_fine <- P_fine (x_fine + P_trilinear * e_coarse). */
+/* mg_prolong.comp (M2-F10 #10): CSR trilinear prolongation from coarse error
+ * e_coarse onto fine grid solution x_fine <- P_fine (x_fine + P_trilinear * e_coarse)
+ * using packed uint8 weights (scale = 240) and sparse projector table (<900 MB at 12M DOFs). */
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer FineToCoarseBuf { int f2c[]; };
-layout(std430, set = 0, binding = 1) readonly buffer FineWeightsBuf  { float fw[]; };
-layout(std430, set = 0, binding = 2) readonly buffer ProjFineBuf     { float proj[]; };
-layout(std430, set = 0, binding = 3) readonly buffer ErrCoarseBuf    { float errCoarse[]; };
-layout(std430, set = 0, binding = 4) buffer XFineBuf                 { float xFine[]; };
+layout(std430, set = 0, binding = 0) readonly buffer ProlRowPtrBuf    { int rowPtr[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ProlCoarseIdsBuf { int coarseIds[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ProlPackedWtsBuf { uint packedWts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer ProjFineBuf      { uint projWords[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ErrCoarseBuf     { float errCoarse[]; };
+layout(std430, set = 0, binding = 5) buffer XFineBuf                  { float xFine[]; };
 
 layout(push_constant) uniform Push {
     uint numFineNodes;
 } pc;
 
 vec3 applyProj(uint nid, vec3 v) {
-    uint b = 9u * nid;
+    int off = int(projWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
     return vec3(
-        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
-        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
-        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+        uintBitsToFloat(projWords[b + 0u]) * v.x + uintBitsToFloat(projWords[b + 1u]) * v.y + uintBitsToFloat(projWords[b + 2u]) * v.z,
+        uintBitsToFloat(projWords[b + 3u]) * v.x + uintBitsToFloat(projWords[b + 4u]) * v.y + uintBitsToFloat(projWords[b + 5u]) * v.z,
+        uintBitsToFloat(projWords[b + 6u]) * v.x + uintBitsToFloat(projWords[b + 7u]) * v.y + uintBitsToFloat(projWords[b + 8u]) * v.z
     );
+}
+
+float unpackWeight240(uint idx) {
+    uint word = packedWts[idx >> 2u];
+    uint byteVal = (word >> ((idx & 3u) * 8u)) & 0xFFu;
+    return float(byteVal) * (1.0 / 240.0);
 }
 
 void main() {
     uint fn = gl_GlobalInvocationID.x;
     if (fn >= pc.numFineNodes) return;
 
+    int start = rowPtr[fn];
+    int end = rowPtr[fn + 1u];
     vec3 delta = vec3(0.0);
-    uint base8 = 8u * fn;
-    for (uint c = 0u; c < 8u; c++) {
-        int cid = f2c[base8 + c];
-        if (cid < 0) continue;
-        float w = fw[base8 + c];
-        uint cb = 3u * uint(cid);
+    for (int k = start; k < end; k++) {
+        uint cb = 3u * uint(coarseIds[k]);
+        float w = unpackWeight240(uint(k));
         delta += w * vec3(errCoarse[cb], errCoarse[cb + 1u], errCoarse[cb + 2u]);
     }
     uint fb = 3u * fn;

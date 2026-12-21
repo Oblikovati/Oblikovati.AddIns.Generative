@@ -103,25 +103,32 @@ func BuildConicFilter(grid *voxel.BrickGrid, rMinMM float64) *ConicFilter {
 	return &ConicFilter{Rows: rows, RowSums: sums}
 }
 
+var neighborBucketOffsets = [27][3]int{
+	{-1, -1, -1}, {0, -1, -1}, {1, -1, -1}, {-1, 0, -1}, {0, 0, -1}, {1, 0, -1}, {-1, 1, -1}, {0, 1, -1}, {1, 1, -1},
+	{-1, -1, 0}, {0, -1, 0}, {1, -1, 0}, {-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {-1, 1, 0}, {0, 1, 0}, {1, 1, 0},
+	{-1, -1, 1}, {0, -1, 1}, {1, -1, 1}, {-1, 0, 1}, {0, 0, 1}, {1, 0, 1}, {-1, 1, 1}, {0, 1, 1}, {1, 1, 1},
+}
+
 func gatherConicRow(ci [3]float64, rMin, cell float64, centers [][3]float64, buckets map[[3]int][]int32) ([]FilterNeighbor, float64) {
 	bx, by, bz := int(math.Floor(ci[0]/cell)), int(math.Floor(ci[1]/cell)), int(math.Floor(ci[2]/cell))
 	var row []FilterNeighbor
 	var sum float64
-	for dz := -1; dz <= 1; dz++ {
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				for _, j := range buckets[[3]int{bx + dx, by + dy, bz + dz}] {
-					cj := centers[j]
-					dist := math.Sqrt((ci[0]-cj[0])*(ci[0]-cj[0]) + (ci[1]-cj[1])*(ci[1]-cj[1]) + (ci[2]-cj[2])*(ci[2]-cj[2]))
-					if w := rMin - dist; w > 0 {
-						row = append(row, FilterNeighbor{Elem: j, W: w})
-						sum += w
-					}
-				}
-			}
-		}
+	for _, d := range neighborBucketOffsets {
+		row, sum = appendBucketConicNeighbors(row, sum, ci, rMin, centers, buckets[[3]int{bx + d[0], by + d[1], bz + d[2]}])
 	}
 	sortFilterRow(row)
+	return row, sum
+}
+
+func appendBucketConicNeighbors(row []FilterNeighbor, sum float64, ci [3]float64, rMin float64, centers [][3]float64, ids []int32) ([]FilterNeighbor, float64) {
+	for _, j := range ids {
+		cj := centers[j]
+		dist := math.Sqrt((ci[0]-cj[0])*(ci[0]-cj[0]) + (ci[1]-cj[1])*(ci[1]-cj[1]) + (ci[2]-cj[2])*(ci[2]-cj[2]))
+		if w := rMin - dist; w > 0 {
+			row = append(row, FilterNeighbor{Elem: j, W: w})
+			sum += w
+		}
+	}
 	return row, sum
 }
 
@@ -211,7 +218,10 @@ func normalizedOrthotropicTensor(ort *model.OrthotropicProps, refYoungs float64)
 	if err != nil {
 		return Tensor6{}, err
 	}
-	scale := 1.0 / max(refYoungs, ort.ExMPa)
+	if refYoungs <= 0 {
+		refYoungs = ort.ExMPa
+	}
+	scale := 1.0 / refYoungs
 	for r := range 6 {
 		for col := range 6 {
 			cMat[r][col] *= scale

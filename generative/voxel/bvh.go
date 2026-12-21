@@ -39,13 +39,15 @@ type triBound struct {
 // BuildBVH constructs a deterministic top-down Longest-Axis Binned SAH BVH over mesh.
 //
 //	bvh := voxel.BuildBVH(mesh)
+const maxBVHDepth = 28
+
 func BuildBVH(mesh *WeldedMesh) *BVH {
 	if mesh == nil || len(mesh.Tris) == 0 {
 		return &BVH{}
 	}
 	items := buildTriBounds(mesh)
 	bvh := &BVH{Nodes: make([]BVHNode, 0, 2*len(items)), Tris: make([]BVHTri, len(items))}
-	buildBVHRec(bvh, items, 0, len(items))
+	buildBVHRec(bvh, items, 0, len(items), 0)
 	for i, it := range items {
 		bvh.Tris[i] = it.tri
 	}
@@ -187,17 +189,17 @@ func buildTriBounds(mesh *WeldedMesh) []triBound {
 	return items
 }
 
-func buildBVHRec(bvh *BVH, items []triBound, start, end int) int32 {
+func buildBVHRec(bvh *BVH, items []triBound, start, end, depth int) int32 {
 	idx := int32(len(bvh.Nodes))
 	lo, hi := rangeAABB(items[start:end])
-	if end-start <= 4 {
+	if end-start <= 4 || depth >= maxBVHDepth {
 		bvh.Nodes = append(bvh.Nodes, BVHNode{Min: lo, Max: hi, First: int32(start), Count: int32(end - start)})
 		return idx
 	}
 	bvh.Nodes = append(bvh.Nodes, BVHNode{Min: lo, Max: hi})
 	mid := binnedSAHPartition(items, start, end)
-	bvh.Nodes[idx].Left = buildBVHRec(bvh, items, start, mid)
-	bvh.Nodes[idx].Right = buildBVHRec(bvh, items, mid, end)
+	bvh.Nodes[idx].Left = buildBVHRec(bvh, items, start, mid, depth+1)
+	bvh.Nodes[idx].Right = buildBVHRec(bvh, items, mid, end, depth+1)
 	return idx
 }
 

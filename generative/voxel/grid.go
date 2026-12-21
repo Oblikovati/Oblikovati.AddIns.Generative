@@ -68,14 +68,15 @@ type MGLevel struct {
 // BrickGrid is a two-level spatial page-table + active 8x8x8 sparse brick store
 // allocating zero active DOF storage for pure-Obstacle or exterior void bricks (#7).
 type BrickGrid struct {
-	OriginMM   [3]float64
-	PitchMM    float64
-	BrickDims  [3]int
-	VoxelDims  [3]int
-	PageTable  []int32
-	Bricks     []Brick
-	NodeCoords [][3]float64
-	Levels     [MultigridLevels]MGLevel
+	OriginMM     [3]float64
+	PitchMM      float64
+	NarrowBandMM float64
+	BrickDims    [3]int
+	VoxelDims    [3]int
+	PageTable    []int32
+	Bricks       []Brick
+	NodeCoords   [][3]float64
+	Levels       [MultigridLevels]MGLevel
 }
 
 // DomainInput bundles welded role meshes, voxel pitch, and symmetry planes for discretization.
@@ -119,7 +120,7 @@ func ComputeDomainBounds(in DomainInput) ([3]float64, [3]int, error) {
 	if in.PitchMM <= 0 || math.IsNaN(in.PitchMM) {
 		return [3]float64{}, [3]int{}, fmt.Errorf("voxel: invalid PitchMM=%v (expected > 0)", in.PitchMM)
 	}
-	lo, hi, hasSeed, ok := unionActiveEnvelope(in.Meshes)
+	lo, hi, hasSeed, ok := UnionActiveEnvelope(in.Meshes)
 	if !ok {
 		return [3]float64{}, [3]int{}, fmt.Errorf("voxel: DomainInput has %d meshes with 0 Preserve/StartingShape bodies (expected >= 1 Preserve or StartingShape mesh)", len(in.Meshes))
 	}
@@ -162,7 +163,7 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 	roleBVHs := buildRoleBVHs(in.Meshes)
 	keepObs := len(in.SymmetryPlanes) > 0
 	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs, in.ExactEnvelope, keepObs)
-	return AssembleSparseGrid(origin, in.PitchMM, brickDims, candidates, in.SymmetryPlanes), nil
+	return AssembleSparseGridWithBand(origin, in.PitchMM, band, brickDims, candidates, in.SymmetryPlanes), nil
 }
 
 // AssembleSparseGrid constructs the sparse page table, active bricks, 1-brick
@@ -171,7 +172,17 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 //
 //	grid := voxel.AssembleSparseGrid(origin, 2.0, dims, bricks, planes)
 func AssembleSparseGrid(origin [3]float64, pitchMM float64, brickDims [3]int, classified []ClassifiedBrick, sym []model.SymmetryPlane) *BrickGrid {
-	g := newEmptyBrickGrid(origin, pitchMM, brickDims)
+	return AssembleSparseGridWithBand(origin, pitchMM, 3.0*pitchMM, brickDims, classified, sym)
+}
+
+// AssembleSparseGridWithBand constructs a BrickGrid preserving explicit narrowBandMM.
+//
+//	grid := voxel.AssembleSparseGridWithBand(origin, 2.0, 6.0, dims, bricks, planes)
+func AssembleSparseGridWithBand(origin [3]float64, pitchMM, narrowBandMM float64, brickDims [3]int, classified []ClassifiedBrick, sym []model.SymmetryPlane) *BrickGrid {
+	if narrowBandMM <= 0 {
+		narrowBandMM = 3.0 * pitchMM
+	}
+	g := newEmptyBrickGrid(origin, pitchMM, narrowBandMM, brickDims)
 	g.insertClassifiedBricks(classified, len(sym) > 0)
 	g.enforceSymmetryPlanes(sym)
 	g.prunePureObstacleBricks()
@@ -181,17 +192,18 @@ func AssembleSparseGrid(origin [3]float64, pitchMM float64, brickDims [3]int, cl
 	return g
 }
 
-func newEmptyBrickGrid(origin [3]float64, pitchMM float64, brickDims [3]int) *BrickGrid {
+func newEmptyBrickGrid(origin [3]float64, pitchMM, narrowBandMM float64, brickDims [3]int) *BrickGrid {
 	pt := make([]int32, brickDims[0]*brickDims[1]*brickDims[2])
 	for i := range pt {
 		pt[i] = -1
 	}
 	return &BrickGrid{
-		OriginMM:  origin,
-		PitchMM:   pitchMM,
-		BrickDims: brickDims,
-		VoxelDims: [3]int{brickDims[0] * BrickEdge, brickDims[1] * BrickEdge, brickDims[2] * BrickEdge},
-		PageTable: pt,
+		OriginMM:     origin,
+		PitchMM:      pitchMM,
+		NarrowBandMM: narrowBandMM,
+		BrickDims:    brickDims,
+		VoxelDims:    [3]int{brickDims[0] * BrickEdge, brickDims[1] * BrickEdge, brickDims[2] * BrickEdge},
+		PageTable:    pt,
 	}
 }
 

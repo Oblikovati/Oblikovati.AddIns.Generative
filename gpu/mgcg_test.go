@@ -252,3 +252,46 @@ func runSparse256BracketScaleTest(t *testing.T, span [3]float64, minDOFs int) {
 		t.Fatalf("expected <= 30 V-cycles to <= 1e-5 residual, got iters=%d relRes=%e", stats.Iterations, stats.RelResidual)
 	}
 }
+
+func TestVRAMFootprintAt12MDOFsUnder900MBAndChunkedStagingRing(t *testing.T) {
+	const budget900MB = 900 * 1024 * 1024
+	vramBytes := gpu.EstimateMGCGVramBytes(4_000_000, 3_800_000, 12_000)
+	t.Logf("12M-DOF (4.0M nodes, 3.8M H8 elems) total MGCG + 64MB 4-slot staging footprint: %.2f MB (budget < 900 MB)",
+		float64(vramBytes)/(1024.0*1024.0))
+	if vramBytes >= budget900MB {
+		t.Fatalf("12M-DOF VRAM footprint %d bytes (%.2f MB) >= 900 MB budget", vramBytes, float64(vramBytes)/(1024*1024))
+	}
+
+	// Verify >16 MB multi-chunk upload & download through the 16 MB-per-slot 4-slot staging ring!
+	dev, err := gpu.NewDevice(true)
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	defer func() { _ = dev.Close() }()
+
+	const words20MB = 5 * 1024 * 1024 // 20 MB > 16 MB slot cap -> 2 pipelined chunks!
+	buf, err := dev.AllocBuffer(words20MB * 4)
+	if err != nil {
+		t.Fatalf("AllocBuffer(20MB): %v", err)
+	}
+	defer func() { _ = dev.FreeBuffer(buf) }()
+	src := make([]uint32, words20MB)
+	for i := range src {
+		src[i] = uint32(i*2654435761 + 17)
+	}
+	if err := dev.UploadUint32(buf, src); err != nil {
+		t.Fatalf("UploadUint32(20MB): %v", err)
+	}
+	dst := make([]uint32, words20MB)
+	if err := dev.DownloadUint32(buf, dst); err != nil {
+		t.Fatalf("DownloadUint32(20MB): %v", err)
+	}
+	for _, idx := range []int{0, 1, 4*1024*1024 - 1, 4 * 1024 * 1024, words20MB - 1} {
+		if dst[idx] != src[idx] {
+			t.Fatalf("20MB chunked ring mismatch at %d: got %x, want %x", idx, dst[idx], src[idx])
+		}
+	}
+	if errs := dev.ValidationErrors(); errs != 0 {
+		t.Fatalf("Khronos validation errors=%d, want 0", errs)
+	}
+}

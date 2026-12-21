@@ -23,7 +23,10 @@ layout(std430, set = 0, binding = 8) writeonly buffer OutPhiBuf     { float outP
 
 layout(push_constant) uniform Push {
     vec4 originAndPitch; /* xyz = originMM, w = pitchMM */
-    vec4 bandAndFlags;   /* x = bandMM, y = hasStarters (0/1), z = numBricks, w = keepObstacles (0/1) */
+    float bandMM;
+    uint hasStarters;
+    uint numBricks;
+    uint keepObstacles;
     ivec4 roleStarts;    /* x = preserveStart, y = obstacleStart, z = starterStart */
     ivec4 roleCounts;    /* x = preserveCount, y = obstacleCount, z = starterCount */
 } pc;
@@ -218,7 +221,7 @@ void evalRoleBVHUnion(int startIdx, int count, vec3 p, float bandMM, out bool in
 
 void main() {
     uint brickIdx = gl_WorkGroupID.x;
-    if (brickIdx >= uint(pc.bandAndFlags.z)) return;
+    if (brickIdx >= pc.numBricks) return;
 
     uint localSlot = uint((gl_LocalInvocationID.z * 8u + gl_LocalInvocationID.y) * 8u + gl_LocalInvocationID.x);
     if (localSlot == 0u) {
@@ -231,9 +234,9 @@ void main() {
     ivec3 v = bc * 8 + loc;
     float pitch = pc.originAndPitch.w;
     vec3 p = pc.originAndPitch.xyz + (vec3(v) + vec3(0.5)) * pitch;
-    float band = pc.bandAndFlags.x;
-    bool hasStarters = pc.bandAndFlags.y > 0.5;
-    bool keepObstacles = pc.bandAndFlags.w > 0.5;
+    float band = pc.bandMM;
+    bool hasStarters = pc.hasStarters != 0u;
+    bool keepObstacles = pc.keepObstacles != 0u;
 
     bool inObs;
     float obsPhi;
@@ -251,17 +254,18 @@ void main() {
         evalRoleBVHUnion(pc.roleStarts.x, pc.roleCounts.x, p, band, inPres, presPhi);
         if (inPres) {
             flag = 2u;
-            phi = min(presPhi, -obsPhi);
+            phi = max(presPhi, -obsPhi);
         } else if (hasStarters) {
             bool inStart;
             float startPhi;
             evalRoleBVHUnion(pc.roleStarts.z, pc.roleCounts.z, p, band, inStart, startPhi);
+            float solidPhi = max(min(presPhi, startPhi), -obsPhi);
             if (inStart) {
                 flag = 4u;
-                phi = min(startPhi, -obsPhi);
+                phi = solidPhi;
             } else {
                 flag = 0u;
-                phi = min(presPhi, startPhi);
+                phi = solidPhi;
             }
         } else {
             flag = 1u;

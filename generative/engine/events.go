@@ -12,7 +12,6 @@ import (
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
-	"oblikovati.org/generative/generative/preview"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
 )
@@ -111,10 +110,6 @@ func (e *Engine) executeCommand(cmdID string) error {
 		return e.runPreCheck()
 	case ui.CmdPreviewer:
 		return e.toggleLivePreviewer()
-	case ui.CmdEditModel:
-		return space.ShowSimplifyPanel(e.client, space.SimplifySpec{MaxFilletRadiusMM: 2, MaxHoleDiameterMM: 3})
-	case ui.CmdObstacleOffset:
-		return space.ShowObstacleOffsetPanel(e.client)
 	default:
 		return e.executeSpaceOrNavCommand(cmdID)
 	}
@@ -122,14 +117,18 @@ func (e *Engine) executeCommand(cmdID string) error {
 
 func (e *Engine) executeSpaceOrNavCommand(cmdID string) error {
 	switch cmdID {
+	case ui.CmdEditModel:
+		e.clearTargetSelection()
+		return space.ShowSimplifyPanel(e.client, space.SimplifySpec{MaxFilletRadiusMM: 2, MaxHoleDiameterMM: 3})
+	case ui.CmdObstacleOffset:
+		e.clearTargetSelection()
+		return space.ShowObstacleOffsetPanel(e.client)
 	case ui.CmdAssignPreserve:
 		return e.startRolePick(model.RolePreserve)
 	case ui.CmdAssignObstacle:
 		return e.startRolePick(model.RoleObstacle)
 	case ui.CmdAssignStarting:
 		return e.startRolePick(model.RoleStartingShape)
-	case ui.CmdAddSymmetry:
-		return space.ShowSymmetryPanel(e.client, e.activeStudy())
 	default:
 		return e.executeConditionsOrNavCommand(cmdID)
 	}
@@ -137,9 +136,13 @@ func (e *Engine) executeSpaceOrNavCommand(cmdID string) error {
 
 func (e *Engine) executeConditionsOrNavCommand(cmdID string) error {
 	switch cmdID {
+	case ui.CmdAddSymmetry:
+		return space.ShowSymmetryPanel(e.client, e.activeStudy())
 	case ui.CmdAddConstraint:
+		e.clearTargetSelection()
 		return bc.ShowConstraintPanel(e.client)
 	case ui.CmdAddLoad:
+		e.clearTargetSelection()
 		return bc.ShowLoadPanel(e.client)
 	case ui.CmdCriteria, ui.CmdExplore:
 		return e.syncWorkbench()
@@ -152,10 +155,9 @@ func (e *Engine) executeConditionsOrNavCommand(cmdID string) error {
 }
 
 func (e *Engine) startRolePick(role model.BodyRole) error {
+	e.clearTargetSelection()
 	e.mu.Lock()
 	e.drafts.target.role = role
-	e.drafts.target.bodyKey = ""
-	e.drafts.target.faceKeys = nil
 	e.mu.Unlock()
 	return space.BeginRolePick(e.client, role)
 }
@@ -168,7 +170,9 @@ func (e *Engine) onViewportPicked(raw []byte) {
 	e.mu.Lock()
 	e.drafts.target.bodyKey = ev.BodyKey
 	if ev.FaceKey != "" {
-		e.drafts.target.faceKeys = []string{ev.FaceKey}
+		fk := strings.TrimPrefix(ev.FaceKey, ev.BodyKey+":")
+		e.drafts.target.faceKeys = []string{fk}
+		e.drafts.target.faceRefs = []faceTargetRef{{bodyKey: ev.BodyKey, faceKey: fk}}
 	}
 	e.mu.Unlock()
 }
@@ -184,12 +188,13 @@ func (e *Engine) onPanelReferencesChanged(raw []byte) {
 		e.drafts.symmetry.ref = ev.Refs[0]
 		return
 	}
-	bodyKey, faces := parseEntityReferences(ev.Refs)
+	bodyKey, faces, pairs := parseEntityReferences(ev.Refs)
 	if bodyKey != "" {
 		e.drafts.target.bodyKey = bodyKey
 	}
 	if len(faces) > 0 {
 		e.drafts.target.faceKeys = faces
+		e.drafts.target.faceRefs = pairs
 	}
 }
 
@@ -199,7 +204,8 @@ func (e *Engine) onTaskPanelClosed(raw []byte) {
 		return
 	}
 	if !ev.Accepted {
-		_, _ = e.client.Interaction().CancelPick(space.PickRoleBodyID)
+		_, err := e.client.Interaction().CancelPick(space.PickRoleBodyID)
+		e.logIfErr("cancel pick", err)
 		return
 	}
 	e.applyAcceptedTaskPanel(ev.ID)
@@ -260,9 +266,7 @@ func (e *Engine) applyRoleDraft(st *model.Study, draft targetDraft) {
 		e.logger.Error("generative: apply role overlay failed", "bodyKey", target.Key, "err", err)
 		return
 	}
-	e.persistStudies()
-	_ = e.syncWorkbench()
-	_ = e.refreshPreviewIfActive()
+	e.persistAndRefresh()
 }
 
 func (e *Engine) applyOffsetDraft(st *model.Study, draft targetDraft) {
@@ -282,9 +286,13 @@ func (e *Engine) applyOffsetDraft(st *model.Study, draft targetDraft) {
 		e.logger.Error("generative: apply obstacle offset failed", "bodyKey", target.Key, "err", err)
 		return
 	}
+	e.persistAndRefresh()
+}
+
+func (e *Engine) persistAndRefresh() {
 	e.persistStudies()
-	_ = e.syncWorkbench()
-	_ = e.refreshPreviewIfActive()
+	e.logIfErr("sync workbench", e.syncWorkbench())
+	e.logIfErr("refresh preview", e.refreshPreviewIfActive())
 }
 
 func (e *Engine) applySimplifyDraft(draft targetDraft) {
@@ -299,7 +307,7 @@ func (e *Engine) applySimplifyDraft(draft targetDraft) {
 	if h, err := space.DefeatureBody(e.client, target.Index, draft.faceKeys); err != nil {
 		e.logger.Error("generative: defeature body failed", "bodyKey", target.Key, "err", err)
 	} else {
-		_ = e.client.TransientBRep().Delete(h)
+		e.logIfErr("delete temporary defeature handle", e.client.TransientBRep().Delete(h))
 	}
 }
 
@@ -314,9 +322,7 @@ func (e *Engine) applySymmetryDraft(st *model.Study, draft symmetryDraft) {
 		e.logger.Error("generative: apply symmetry failed", "kind", draft.kind, "err", err)
 		return
 	}
-	e.persistStudies()
-	_ = e.syncWorkbench()
-	_ = e.refreshPreviewIfActive()
+	e.persistAndRefresh()
 }
 
 func (e *Engine) onPanelValueChanged(raw []byte) {
@@ -339,7 +345,7 @@ func (e *Engine) handleStringPanelControl(ev wire.PanelValueChangedEvent) bool {
 	switch ev.ControlId {
 	case ui.CtrlPreCheckTable:
 		if entity := ui.ParsePreCheckRowEntity(ev.Value); entity != "" {
-			_ = ui.HighlightDiagnosticEntity(e.client, entity)
+			e.logIfErr("highlight diagnostic entity", ui.HighlightDiagnosticEntity(e.client, entity))
 		}
 	case ui.CtrlResolution:
 		e.setStudyResolution(ev.Value)
@@ -360,7 +366,7 @@ func (e *Engine) setStudyResolution(raw string) {
 	}
 	e.mu.Unlock()
 	e.persistStudies()
-	_ = e.syncWorkbench()
+	e.logIfErr("sync workbench", e.syncWorkbench())
 }
 
 func (e *Engine) applyNumericPanelEdit(ctrlID string, val float64) {
@@ -376,7 +382,7 @@ func (e *Engine) applyNumericPanelEdit(ctrlID string, val float64) {
 		return
 	}
 	e.persistStudies()
-	_ = e.syncWorkbench()
+	e.logIfErr("sync workbench", e.syncWorkbench())
 }
 
 func (e *Engine) applyDraftNumericEdit(ctrlID string, val float64) bool {
@@ -391,107 +397,4 @@ func (e *Engine) applyDraftNumericEdit(ctrlID string, val float64) bool {
 		return e.applyBCDraftNumericEdit(ctrlID, val)
 	}
 	return true
-}
-
-func (e *Engine) onBrowserNode(raw []byte) {
-	var ev wire.BrowserNodeEvent
-	if err := json.Unmarshal(raw, &ev); err != nil {
-		return
-	}
-	ref, ok := ui.ParseNodeRef(ev.Node)
-	if !ok {
-		return
-	}
-	switch ref.Kind {
-	case ui.NodeStudy:
-		e.selectStudyAndCase(ref.StudyID, "")
-	case ui.NodeLoadCase:
-		e.selectStudyAndCase(ref.StudyID, ref.EntityID)
-		e.refreshBoundaryGlyphs()
-	case ui.NodeBody:
-		if ref.EntityID != "" {
-			_ = ui.HighlightDiagnosticEntity(e.client, ref.EntityID)
-		}
-	}
-}
-
-func (e *Engine) selectStudyAndCase(studyID, loadCaseID string) {
-	e.mu.Lock()
-	e.studies.ActiveStudyID = studyID
-	e.activeLoadCaseID = loadCaseID
-	e.mu.Unlock()
-	_ = e.syncWorkbench()
-}
-
-func (e *Engine) onThemeChanged(raw []byte) {
-	var ev wire.ThemeChangedEvent
-	if err := json.Unmarshal(raw, &ev); err != nil {
-		return
-	}
-	e.mu.Lock()
-	e.themeKind = types.ThemeKind(ev.Theme.Kind)
-	e.mu.Unlock()
-	if err := space.RefreshRoleOverlays(e.client, e.activeStudy()); err != nil {
-		e.logger.Warn("generative: refresh overlays on theme change failed", "theme", ev.Theme.Name, "err", err)
-	}
-	e.refreshBoundaryGlyphs()
-}
-
-func (e *Engine) addStudyAndSync() error {
-	e.mu.Lock()
-	e.studies.AddStudy("")
-	e.activeLoadCaseID = ""
-	e.mu.Unlock()
-	e.persistStudies()
-	return e.syncWorkbench()
-}
-
-func (e *Engine) cloneActiveStudy() error {
-	e.mu.Lock()
-	_, err := e.studies.CloneActiveStudy()
-	e.activeLoadCaseID = ""
-	e.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	e.persistStudies()
-	return e.syncWorkbench()
-}
-
-func (e *Engine) runPreCheck() error {
-	e.mu.Lock()
-	e.monitorVisible = true
-	e.mu.Unlock()
-	rep := model.EvaluatePreCheck(e.activeStudy(), space.TransientBRepOverlapChecker{Client: e.client, Offsets: e.offsets})
-	return ui.ShowMonitorAndPreCheck(e.client, rep, nil, true)
-}
-
-func (e *Engine) toggleLivePreviewer() error {
-	e.mu.Lock()
-	e.previewActive = !e.previewActive
-	active := e.previewActive
-	e.mu.Unlock()
-	_, _ = e.client.Commands().SetState(wire.SetCommandStateArgs{ID: ui.CmdPreviewer, Active: active})
-	if !active {
-		return e.client.Graphics().Delete(preview.PreviewGraphicsID)
-	}
-	return e.refreshPreviewIfActive()
-}
-
-func (e *Engine) refreshPreviewIfActive() error {
-	e.mu.Lock()
-	active, theme, st := e.previewActive, e.themeKind, e.studies.ActiveStudy()
-	e.mu.Unlock()
-	if !active || st == nil {
-		return nil
-	}
-	cfg := preview.DefaultConfig()
-	cfg.Theme, cfg.Backend, cfg.Logger = theme, e.backend, e.logger
-	res, err := preview.RunAndStreamToHost(e.client, st, cfg)
-	if err != nil {
-		e.logger.Warn("generative: live previewer skipped", "err", err)
-		return err
-	}
-	e.logger.Info("generative: live 3D previewer updated", "tris", len(res.Surface.Indices)/3, "elapsedMs", res.Elapsed.Milliseconds(), "gpu", res.UsedGPU)
-	return nil
 }

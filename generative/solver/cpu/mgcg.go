@@ -53,10 +53,11 @@ type LevelOperator struct {
 }
 
 type denseCholesky struct {
-	n    int
-	bw   int
-	ld   int
-	lMat []float64
+	n       int
+	bw      int
+	ld      int
+	lMat    []float64
+	old2New []int
 }
 
 // HasDirectCoarseSolve reports whether LevelOperator owns a factorized Cholesky coarse solver.
@@ -165,7 +166,7 @@ func mergeCoarseCornerProjectors(cProjs []bc.Mat3, cids [8]int32, wts [8]float64
 //
 //	u, stats, err := cpu.SolveElasticity(grid, k0, elemModuli, cset, rhs, cpu.DefaultSolveConfig())
 func SolveElasticity(grid *voxel.BrickGrid, k0 Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, rhs []float64, cfg SolveConfig) ([]float64, SolveStats, error) {
-	maxE := maxPositiveValue(elemModuliMPa, 1.0)
+	maxE := MaxPositiveModulus(elemModuliMPa, 1.0)
 	scaledMod := make([]float64, len(elemModuliMPa))
 	for i, e := range elemModuliMPa {
 		scaledMod[i] = e / maxE
@@ -177,7 +178,10 @@ func SolveElasticity(grid *voxel.BrickGrid, k0 Stiffness24, elemModuliMPa []floa
 	return runMGCG(ops, rhs, maxE, cfg)
 }
 
-func maxPositiveValue(vals []float64, fallback float64) float64 {
+// MaxPositiveModulus returns the peak positive Young's modulus across vals (or fallback if <= 0).
+//
+//	eMax := cpu.MaxPositiveModulus(moduli, 1.0)
+func MaxPositiveModulus(vals []float64, fallback float64) float64 {
 	m := 0.0
 	for _, v := range vals {
 		if v > m {

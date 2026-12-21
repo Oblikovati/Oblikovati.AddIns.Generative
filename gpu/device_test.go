@@ -4,6 +4,8 @@ package gpu_test
 
 import (
 	"math"
+	"os"
+	"runtime"
 	"testing"
 
 	"oblikovati.org/generative/gpu"
@@ -29,6 +31,9 @@ func TestDeviceLifecycleSmokeAndValidationClean(t *testing.T) {
 	}
 	t.Logf("Vulkan 1.3 device=%q type=%d subgroupSize=%d validation=%v",
 		info.Name, info.DeviceType, info.SubgroupSize, info.HasValidationLayer)
+	if os.Getenv("CI") == "true" && runtime.GOOS == "linux" && !info.HasValidationLayer {
+		t.Fatal("expected VK_LAYER_KHRONOS_validation active on Linux CI")
+	}
 
 	const n = 1000
 	a := make([]float32, n)

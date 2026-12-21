@@ -219,7 +219,7 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 	}
 	gpuDur := time.Since(gpuStart)
 	asmStart := time.Now()
-	grid := voxel.AssembleSparseGrid(sc.origin, sc.pitchMM, sc.brickDims, active, sc.symmetry)
+	grid := voxel.AssembleSparseGridWithBand(sc.origin, sc.pitchMM, sc.bandMM, sc.brickDims, active, sc.symmetry)
 	asmDur := time.Since(asmStart)
 	return grid, gpuDur, asmDur, nil
 }
@@ -334,6 +334,7 @@ func candidateBrickCoords(dims [3]int) []voxel.BrickCoord {
 func encodeVoxelizePush(sc *PreparedVoxelScene, hasStarter, keepObstacles bool, numBricks int) [64]byte {
 	var pc [64]byte
 	putF32 := func(off int, v float32) { binary.LittleEndian.PutUint32(pc[off:off+4], math.Float32bits(v)) }
+	putU32 := func(off int, v uint32) { binary.LittleEndian.PutUint32(pc[off:off+4], v) }
 	putI32 := func(off int, v int32) { binary.LittleEndian.PutUint32(pc[off:off+4], uint32(v)) }
 
 	putF32(0, float32(sc.origin[0]))
@@ -343,11 +344,11 @@ func encodeVoxelizePush(sc *PreparedVoxelScene, hasStarter, keepObstacles bool, 
 
 	putF32(16, float32(sc.bandMM))
 	if hasStarter {
-		putF32(20, 1.0)
+		putU32(20, 1)
 	}
-	putF32(24, float32(numBricks))
+	putU32(24, uint32(numBricks))
 	if keepObstacles {
-		putF32(28, 1.0)
+		putU32(28, 1)
 	}
 
 	putI32(32, sc.packed.preserveStart)

@@ -220,9 +220,51 @@ func TestAllFourConstraintsAndSixLoadsEquilibriumTo1e10(t *testing.T) {
 	if err := bc.RenderBoundaryGlyphsWithTheme(cli, grid, lcAllKinds, types.ThemeLight); err != nil {
 		t.Fatalf("RenderBoundaryGlyphsWithTheme: %v", err)
 	}
-	// 4 distinct color-coded constraint groups (fixed, pin, frictionless, remote) + 2 load groups (shafts, heads) = 6!
-	if len(fh.panels) != 2 || len(fh.graphics) != 6 {
-		t.Fatalf("expected 2 TaskPanels and 6 ClientGraphics groups (4 support kinds + shafts + heads), got panels=%d graphics=%d", len(fh.panels), len(fh.graphics))
+	if len(fh.panels) != 2 || len(fh.graphics) != 2 {
+		t.Fatalf("expected 2 TaskPanels and 2 ClientGraphics groups (supports + loads), got panels=%d graphics=%d", len(fh.panels), len(fh.graphics))
+	}
+	if len(fh.graphics[0].Nodes) != 4 || fh.graphics[0].Nodes[0].Primitives[0].ColorRole != types.OverlayRoleSupport {
+		t.Fatalf("expected 4 ColorRole-bound support nodes, got %+v", fh.graphics[0].Nodes)
+	}
+	if fh.graphics[1].Nodes[0].Primitives[0].ColorRole != types.OverlayRoleLoad {
+		t.Fatalf("expected OverlayRoleLoad on load arrows, got %q", fh.graphics[1].Nodes[0].Primitives[0].ColorRole)
+	}
+
+	// Verify non-Preserve bodies (StartingShape / Obstacle) are rejected by boundary condition assembly!
+	allMeshes := map[string]*voxel.WeldedMesh{"B_LEFT": left, "B_BORE": cyl, "B_SEED": seed}
+	if _, err := bc.AssembleConstraints(grid, allMeshes, []model.StructuralConstraint{
+		{ID: "C_BAD", Kind: model.ConstraintFixed, BodyID: "B_SEED", FaceKey: "F_XMIN"},
+	}, nil); err == nil {
+		t.Fatal("expected AssembleConstraints to reject StartingShape body")
+	}
+
+	// Verify unlocked Remote Constraint sharing edge nodes with Fixed face is order-independent,
+	// symmetric, idempotent (P^2 = P), and strictly locks shared Fixed edge nodes!
+	cA, err := bc.AssembleConstraints(grid, meshes, []model.StructuralConstraint{
+		{ID: "C_REM_FIRST", Kind: model.ConstraintRemote, BodyID: "B_LEFT", FaceKey: "F_YMIN",
+			RemotePointMM: types.Vector{X: 0, Y: -10, Z: 0}, LockRotations: &fFalse},
+		{ID: "C_FIX_SECOND", Kind: model.ConstraintFixed, BodyID: "B_LEFT", FaceKey: "F_XMIN"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AssembleConstraints(Remote then Fixed): %v", err)
+	}
+	probe := make([]float64, len(grid.NodeCoords)*3)
+	for i := range probe {
+		probe[i] = float64((i%13)-6) * 0.37
+	}
+	p1 := append([]float64(nil), probe...)
+	cA.ApplyVectorProjection(p1)
+	p2 := append([]float64(nil), p1...)
+	cA.ApplyVectorProjection(p2)
+	for i := range p1 {
+		if math.Abs(p1[i]-p2[i]) > 1e-10 {
+			t.Fatalf("coupled + Fixed projector not idempotent at DOF %d: %v vs %v", i, p1[i], p2[i])
+		}
+	}
+	for nid, pt := range grid.NodeCoords {
+		if math.Abs(pt[0]) < 1e-6 && (math.Abs(p1[3*nid]) > 1e-12 || math.Abs(p1[3*nid+1]) > 1e-12 || math.Abs(p1[3*nid+2]) > 1e-12) {
+			t.Fatalf("shared Fixed node %d moved under unlocked Remote Constraint: %v", nid, p1[3*nid:3*nid+3])
+		}
 	}
 
 	// Verify unlocked Remote Constraint (LockRotations == false) enforces exact <=3-DOF rigid-rotation

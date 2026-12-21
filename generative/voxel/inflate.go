@@ -2,8 +2,6 @@
 
 package voxel
 
-import "math"
-
 // InflateMeshOutward returns a watertight copy of m displaced outward by
 // offsetMM along mitered area-weighted vertex normals (used to expand Obstacle
 // keep-out clearances during voxelization and live preview; #5, #7, #10).
@@ -32,17 +30,14 @@ func accumulateVertexNormals(verts [][3]float64, tris []Triangle) ([][3]float64,
 	vn := make([][3]float64, len(verts))
 	tn := make([][3]float64, len(tris))
 	for ti, t := range tris {
-		e1 := sub3(verts[t.V[1]], verts[t.V[0]])
-		e2 := sub3(verts[t.V[2]], verts[t.V[0]])
-		cx, cy, cz := cross3(e1, e2)
-		n := [3]float64{cx, cy, cz}
-		tn[ti] = normalizeVec3(n)
+		n := Cross3Vec(Sub3(verts[t.V[1]], verts[t.V[0]]), Sub3(verts[t.V[2]], verts[t.V[0]]))
+		tn[ti] = Normalize3(n)
 		for _, vid := range t.V {
-			vn[vid] = [3]float64{vn[vid][0] + n[0], vn[vid][1] + n[1], vn[vid][2] + n[2]}
+			vn[vid] = Add3(vn[vid], n)
 		}
 	}
 	for i := range vn {
-		vn[i] = normalizeVec3(vn[i])
+		vn[i] = Normalize3(vn[i])
 	}
 	return vn, tn
 }
@@ -74,16 +69,7 @@ func accumulateTriMiter(verts [3]int, vn [][3]float64, fn [3]float64, sumCos []f
 func displaceVertices(verts, normals [][3]float64, miters []float64, offsetMM float64) [][3]float64 {
 	out := make([][3]float64, len(verts))
 	for i, v := range verts {
-		d := offsetMM * miters[i]
-		out[i] = [3]float64{v[0] + normals[i][0]*d, v[1] + normals[i][1]*d, v[2] + normals[i][2]*d}
+		out[i] = Add3(v, Scale3(normals[i], offsetMM*miters[i]))
 	}
 	return out
-}
-
-func normalizeVec3(v [3]float64) [3]float64 {
-	n := math.Sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2])
-	if n <= 1e-15 {
-		return [3]float64{}
-	}
-	return [3]float64{v[0] / n, v[1] / n, v[2] / n}
 }

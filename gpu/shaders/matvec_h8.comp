@@ -14,7 +14,7 @@ layout(std430, set = 0, binding = 0) readonly buffer K0Buf        { float k0[]; 
 layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf { int elemNodes[]; };
 layout(std430, set = 0, binding = 2) readonly buffer ModuliBuf    { float moduli[]; };
 layout(std430, set = 0, binding = 3) readonly buffer NodeIncBuf   { int nodeInc[]; };
-layout(std430, set = 0, binding = 4) readonly buffer ProjBuf      { float proj[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ProjBuf      { uint projWords[]; };
 layout(std430, set = 0, binding = 5) readonly buffer VecXBuf      { float xVec[]; };
 layout(std430, set = 0, binding = 6) writeonly buffer VecYBuf     { float yVec[]; };
 
@@ -25,11 +25,13 @@ layout(push_constant) uniform Push {
 shared float sK0[576];
 
 vec3 applyProj(uint nid, vec3 v) {
-    uint b = 9u * nid;
+    int off = int(projWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
     return vec3(
-        proj[b + 0u] * v.x + proj[b + 1u] * v.y + proj[b + 2u] * v.z,
-        proj[b + 3u] * v.x + proj[b + 4u] * v.y + proj[b + 5u] * v.z,
-        proj[b + 6u] * v.x + proj[b + 7u] * v.y + proj[b + 8u] * v.z
+        uintBitsToFloat(projWords[b + 0u]) * v.x + uintBitsToFloat(projWords[b + 1u]) * v.y + uintBitsToFloat(projWords[b + 2u]) * v.z,
+        uintBitsToFloat(projWords[b + 3u]) * v.x + uintBitsToFloat(projWords[b + 4u]) * v.y + uintBitsToFloat(projWords[b + 5u]) * v.z,
+        uintBitsToFloat(projWords[b + 6u]) * v.x + uintBitsToFloat(projWords[b + 7u]) * v.y + uintBitsToFloat(projWords[b + 8u]) * v.z
     );
 }
 

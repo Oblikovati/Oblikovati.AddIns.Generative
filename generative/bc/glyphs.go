@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// SupportsGraphicsID identifies the 3D constraint markers ClientGraphics prefix.
+	// SupportsGraphicsID identifies the 3D constraint markers ClientGraphics group.
 	SupportsGraphicsID = "generative.bc.supports"
 	// LoadsGraphicsID identifies the 3D load arrows ClientGraphics group.
 	LoadsGraphicsID = "generative.bc.loads"
@@ -48,7 +48,7 @@ const (
 	CtrlLoadRemoteZ = "bc:loadRemoteZ"
 )
 
-// ShowConstraintPanel opens the floating Structural Constraints TaskPanel (#8).
+// ShowConstraintPanel opens the sectioned Structural Constraints TaskPanel (#8).
 //
 //	err := bc.ShowConstraintPanel(cli)
 func ShowConstraintPanel(c *client.Client) error {
@@ -63,8 +63,16 @@ func ShowConstraintPanel(c *client.Client) error {
 func constraintPanelControls() []wire.PanelControlSpec {
 	kinds := []string{string(model.ConstraintFixed), string(model.ConstraintPin), string(model.ConstraintFrictionless), string(model.ConstraintRemote)}
 	return []wire.PanelControlSpec{
-		{Kind: types.PanelDropdown, ID: CtrlConstraintKind, Text: "Type", Value: string(model.ConstraintFixed), Options: kinds},
-		{Kind: types.PanelReferenceList, ID: CtrlConstraintRefs, Text: "Preserve Faces", Accepts: []string{"face", "body"}},
+		{Kind: types.PanelAccordion, Title: "Target Geometry", Children: []wire.PanelControlSpec{
+			{Kind: types.PanelDropdown, ID: CtrlConstraintKind, Text: "Type", Value: string(model.ConstraintFixed), Options: kinds},
+			{Kind: types.PanelReferenceList, ID: CtrlConstraintRefs, Text: "Preserve Faces", Accepts: []string{"face", "body"}},
+		}},
+		{Kind: types.PanelAccordion, Title: "Pin & Remote Options", Children: constraintParamControls()},
+	}
+}
+
+func constraintParamControls() []wire.PanelControlSpec {
+	return []wire.PanelControlSpec{
 		{Kind: types.PanelCheckBox, ID: CtrlPinRadial, Text: "Pin: Lock Radial", Value: "true"},
 		{Kind: types.PanelCheckBox, ID: CtrlPinAxial, Text: "Pin: Lock Axial", Value: "true"},
 		{Kind: types.PanelCheckBox, ID: CtrlPinTangent, Text: "Pin: Lock Tangential", Value: "false"},
@@ -78,7 +86,7 @@ func constraintPanelControls() []wire.PanelControlSpec {
 	}
 }
 
-// ShowLoadPanel opens the floating Structural Loads TaskPanel (#8).
+// ShowLoadPanel opens the sectioned Structural Loads TaskPanel (#8).
 //
 //	err := bc.ShowLoadPanel(cli)
 func ShowLoadPanel(c *client.Client) error {
@@ -93,16 +101,35 @@ func ShowLoadPanel(c *client.Client) error {
 func loadPanelControls() []wire.PanelControlSpec {
 	kinds := []string{string(model.LoadForce), string(model.LoadPressure), string(model.LoadMoment), string(model.LoadBearing), string(model.LoadGravity), string(model.LoadRemoteForce)}
 	return []wire.PanelControlSpec{
-		{Kind: types.PanelDropdown, ID: CtrlLoadKind, Text: "Type", Value: string(model.LoadForce), Options: kinds},
-		{Kind: types.PanelReferenceList, ID: CtrlLoadRefs, Text: "Target Preserve Faces", Accepts: []string{"face", "body"}},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadMag, Text: "Magnitude", Value: "1000", Min: 0, Max: 1e9, Unit: "N"},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadDirX, Text: "Direction X", Value: "0", Min: -1e6, Max: 1e6},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadDirY, Text: "Direction Y", Value: "0", Min: -1e6, Max: 1e6},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadDirZ, Text: "Direction Z", Value: "-1", Min: -1e6, Max: 1e6},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteX, Text: "Remote Point X", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteY, Text: "Remote Point Y", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
-		{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteZ, Text: "Remote Point Z", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
+		{Kind: types.PanelAccordion, Title: "Target Geometry", Children: []wire.PanelControlSpec{
+			{Kind: types.PanelDropdown, ID: CtrlLoadKind, Text: "Type", Value: string(model.LoadForce), Options: kinds},
+			{Kind: types.PanelReferenceList, ID: CtrlLoadRefs, Text: "Target Preserve Faces", Accepts: []string{"face", "body"}},
+		}},
+		{Kind: types.PanelAccordion, Title: "Load Definition", Children: []wire.PanelControlSpec{
+			{Kind: types.PanelValueEditor, ID: CtrlLoadMag, Text: "Magnitude (N / MPa / N*mm / mm/s^2)", Value: "1000", Min: 0, Max: 1e9},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadDirX, Text: "Direction X", Value: "0", Min: -1e6, Max: 1e6},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadDirY, Text: "Direction Y", Value: "0", Min: -1e6, Max: 1e6},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadDirZ, Text: "Direction Z", Value: "-1", Min: -1e6, Max: 1e6},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteX, Text: "Remote Point X", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteY, Text: "Remote Point Y", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
+			{Kind: types.PanelValueEditor, ID: CtrlLoadRemoteZ, Text: "Remote Point Z", Value: "0", Min: -1e6, Max: 1e6, Unit: "mm"},
+		}},
 	}
+}
+
+// ClearBoundaryGlyphs removes all active support and load 3D ClientGraphics groups (#8).
+//
+//	err := bc.ClearBoundaryGlyphs(cli)
+func ClearBoundaryGlyphs(c *client.Client) error {
+	if c == nil {
+		return fmt.Errorf("bc: ClearBoundaryGlyphs got client=nil (expected non-nil *client.Client)")
+	}
+	errS := c.Graphics().Delete(SupportsGraphicsID)
+	errL := c.Graphics().Delete(LoadsGraphicsID)
+	if errS != nil {
+		return errS
+	}
+	return errL
 }
 
 // RenderBoundaryGlyphs draws theme-synced color-coded 3D constraint markers
@@ -113,10 +140,9 @@ func RenderBoundaryGlyphs(c *client.Client, grid *voxel.BrickGrid, alc *Assemble
 	return RenderBoundaryGlyphsWithTheme(c, grid, alc, types.ThemeDark)
 }
 
-// RenderBoundaryGlyphsWithTheme draws theme-calibrated color-coded constraint
-// markers (OverlayRoleSupport Teal for Fixed, distinct semantic roles for Pin,
-// Frictionless, and Remote) and magnitude-scaled Coral-Rose (OverlayRoleLoad)
-// load arrows, updating cleanly on EventThemeChanged (#8).
+// RenderBoundaryGlyphsWithTheme binds 3D constraint markers and magnitude-scaled
+// load arrows to semantic OverlayColorRoles via ClientGraphics.Set and deletes
+// stale groups when a load case has zero supports or loads (#8).
 //
 //	err := bc.RenderBoundaryGlyphsWithTheme(cli, grid, assembledCase, types.ThemeLight)
 func RenderBoundaryGlyphsWithTheme(c *client.Client, grid *voxel.BrickGrid, alc *AssembledLoadCase, theme types.ThemeKind) error {
@@ -138,20 +164,23 @@ func glyphScaleCM(grid *voxel.BrickGrid) float64 {
 	return max(diagCM*0.08, 0.25)
 }
 
-func constraintKindColor(kind model.ConstraintKind, theme types.ThemeKind) []float32 {
-	role := types.OverlayRoleSupport
+func constraintKindRole(kind model.ConstraintKind) types.OverlayColorRole {
 	switch kind {
 	case model.ConstraintPin:
-		role = types.OverlayRoleToolpathLead
+		return types.OverlayRoleToolpathLead
 	case model.ConstraintFrictionless:
-		role = types.OverlayRoleToolpathFeed
+		return types.OverlayRoleToolpathFeed
 	case model.ConstraintRemote:
-		role = types.OverlayRoleDomain
+		return types.OverlayRoleDomain
+	default:
+		return types.OverlayRoleSupport
 	}
-	return overlayRoleFloats(role, theme)
 }
 
-func overlayRoleFloats(role types.OverlayColorRole, theme types.ThemeKind) []float32 {
+// OverlayRoleFloats resolves an OverlayColorRole into [R, G, B, A] floats in [0..1] for theme.
+//
+//	rgba := bc.OverlayRoleFloats(types.OverlayRoleSupport, types.ThemeDark)
+func OverlayRoleFloats(role types.OverlayColorRole, theme types.ThemeKind) []float32 {
 	rgba, ok := role.DefaultColor(theme)
 	if !ok {
 		return []float32{0.08, 0.72, 0.65, 0.95}
@@ -165,22 +194,25 @@ var orderedConstraintKinds = []model.ConstraintKind{
 
 func renderSupportCubes(c *client.Client, grid *voxel.BrickGrid, cs *ConstraintSet, scaleCM float64, theme types.ThemeKind) error {
 	if cs == nil || len(cs.ConstrainedNodes) == 0 {
-		return nil
+		return c.Graphics().Delete(SupportsGraphicsID)
 	}
 	byKind := groupNodesByConstraintKind(cs.ConstrainedNodes)
-	half := scaleCM * 0.18
+	var nodes []wire.GraphicsNode
 	for _, kind := range orderedConstraintKinds {
-		nodes := byKind[kind]
-		if len(nodes) == 0 {
-			continue
-		}
-		coords, indices := buildSampledCubeBatch(grid, nodes, half)
-		gid := SupportsGraphicsID + "." + string(kind)
-		if _, err := c.Graphics().AddMesh(gid, coords, indices, constraintKindColor(kind, theme)); err != nil {
-			return err
+		if ids := byKind[kind]; len(ids) > 0 {
+			coords, indices := buildSampledCubeBatch(grid, ids, scaleCM*0.18)
+			role := constraintKindRole(kind)
+			nodes = append(nodes, wire.GraphicsNode{
+				Id: SupportsGraphicsID + "." + string(kind),
+				Primitives: []wire.GraphicsPrimitive{{
+					Kind: string(types.GraphicsTriangles), Coordinates: coords, Indices: indices,
+					Color: OverlayRoleFloats(role, theme), ColorRole: role, ColorBinding: string(types.GraphicsColorOverall),
+				}},
+			})
 		}
 	}
-	return nil
+	_, err := c.Graphics().Set(wire.SetClientGraphicsArgs{ClientId: SupportsGraphicsID, Nodes: nodes})
+	return err
 }
 
 func groupNodesByConstraintKind(nodes []ConstraintNode) map[model.ConstraintKind][]int32 {
@@ -205,14 +237,21 @@ func buildSampledCubeBatch(grid *voxel.BrickGrid, nodeIDs []int32, half float64)
 
 func renderLoadArrows(c *client.Client, arrows []ArrowGlyph, scaleCM float64, theme types.ThemeKind) error {
 	if len(arrows) == 0 {
-		return nil
+		return c.Graphics().Delete(LoadsGraphicsID)
 	}
 	lineCoords, lineIdx, headCoords, headIdx := buildArrowBatches(arrows, scaleCM)
-	color := overlayRoleFloats(types.OverlayRoleLoad, theme)
-	if _, err := c.Graphics().AddLines(LoadsGraphicsID+".shafts", lineCoords, lineIdx, color); err != nil {
-		return err
-	}
-	_, err := c.Graphics().AddMesh(LoadsGraphicsID+".heads", headCoords, headIdx, color)
+	role := types.OverlayRoleLoad
+	color := OverlayRoleFloats(role, theme)
+	_, err := c.Graphics().Set(wire.SetClientGraphicsArgs{
+		ClientId: LoadsGraphicsID,
+		Nodes: []wire.GraphicsNode{{
+			Id: LoadsGraphicsID + ".node",
+			Primitives: []wire.GraphicsPrimitive{
+				{Kind: string(types.GraphicsLines), Coordinates: lineCoords, Indices: lineIdx, Color: color, ColorRole: role, ColorBinding: string(types.GraphicsColorOverall)},
+				{Kind: string(types.GraphicsTriangles), Coordinates: headCoords, Indices: headIdx, Color: color, ColorRole: role, ColorBinding: string(types.GraphicsColorOverall)},
+			},
+		}},
+	})
 	return err
 }
 

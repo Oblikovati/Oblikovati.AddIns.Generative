@@ -163,8 +163,9 @@ func TestAnalyticSphereAndHollowCylinderCPUClassification(t *testing.T) {
 
 func TestPlanarSymmetrySnapshotPreservesStartingShapeAndPropagatesSDFAndInflate(t *testing.T) {
 	// Asymmetric StartingShape on +X [16..32] + Preserve boss on -X [0..6], mirrored across X=16 mm
-	// with a non-unit normal (2.5, 0, 0): mirrored FlagVoid on -X [6..16] must NOT overwrite
-	// StartingShape on +X [16..26], while Preserve on [0..6] must mirror onto [26..32] with negative Phi0MM!
+	// with a non-unit normal (2.5, 0, 0): StartingShape on [16..26] mirrors onto [6..16],
+	// Preserve on [0..6] mirrors onto [26..32], and interior narrow-band Phi0MM preserves exact
+	// surface gradient (e.g. -0.5 mm at x=5.5 mm, NOT clamped to -band=-3.0 mm)!
 	pLeft := voxel.BuildBoxMesh("P_L", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{6, 8, 8})
 	seedRight := voxel.BuildBoxMesh("S_R", model.RoleStartingShape, [3]float64{16, 0, 0}, [3]float64{32, 8, 8})
 	sym := model.SymmetryPlane{
@@ -180,14 +181,30 @@ func TestPlanarSymmetrySnapshotPreservesStartingShapeAndPropagatesSDFAndInflate(
 		t.Fatalf("BuildBrickGridCPU: %v", err)
 	}
 	if got := g.VoxelFlagAt(20, 4, 4); got != voxel.FlagStartingShape {
-		t.Fatalf("expected StartingShape at (20,4,4) not overwritten by mirrored FlagVoid, got %v", got)
+		t.Fatalf("expected StartingShape at (20,4,4), got %v", got)
+	}
+	if got := g.VoxelFlagAt(11, 4, 4); got != voxel.FlagStartingShape {
+		t.Fatalf("expected mirrored StartingShape at (11,4,4), got %v", got)
 	}
 	if got := g.VoxelFlagAt(29, 4, 4); got != voxel.FlagPreserve {
 		t.Fatalf("expected mirrored Preserve at (29,4,4), got %v", got)
 	}
+	b0 := g.BrickAt(voxel.BrickCoord{BX: 0, BY: 0, BZ: 0})
+	phiBoundary := b0.Phi0MM[voxel.LocalVoxelOffset(5, 4, 4)] // center x=5.5, 0.5 mm inside x=6 face!
+	if math.Abs(float64(phiBoundary)+0.5) > 1e-4 {
+		t.Fatalf("expected interior narrow-band SDF phi=-0.5 mm at x=5.5, got %v", phiBoundary)
+	}
 	b := g.BrickAt(voxel.BrickCoord{BX: 3, BY: 0, BZ: 0})
 	if b == nil || !(b.Phi0MM[voxel.LocalVoxelOffset(5, 4, 4)] < 0) {
 		t.Fatalf("expected negative interior Phi0MM on mirrored Preserve voxel, got brick=%v", b)
+	}
+
+	// Verify WeldFacetSoup rejects out-of-range facet indices cleanly.
+	if _, err := voxel.WeldFacetSoup("BAD", model.RolePreserve, wire.FacetSetResult{
+		VertexCoordinates: []float64{0, 0, 0, 1, 0, 0, 0, 1, 0},
+		VertexIndices:     []int{0, 1, 9},
+	}, []string{"F1"}); err == nil {
+		t.Fatal("expected WeldFacetSoup to reject out-of-range vertex index 9")
 	}
 
 	// Verify InflateMeshOutward expands Obstacle bounding box cleanly.

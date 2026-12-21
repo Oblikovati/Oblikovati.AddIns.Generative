@@ -21,13 +21,16 @@ func findFaceTargetNodes(grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, bodyID, 
 	if mesh == nil {
 		return nil, nil, fmt.Errorf("bc: Preserve body %q mesh missing (expected welded Preserve mesh)", bodyID)
 	}
+	if mesh.Role != model.RolePreserve {
+		return nil, nil, fmt.Errorf("bc: body %q has role %q (expected role %q for boundary conditions)", bodyID, mesh.Role, model.RolePreserve)
+	}
 	samples := mesh.SamplesForFace(faceKey)
 	if len(samples) == 0 {
-		return nil, nil, fmt.Errorf("bc: face %q not found on Preserve body %q", faceKey, bodyID)
+		return nil, nil, fmt.Errorf("bc: face %q not found on Preserve body %q (expected face in mesh.FaceKeys %v)", faceKey, bodyID, mesh.FaceKeys)
 	}
 	matches := matchFaceSamplesToGridNodes(grid, samples)
 	if len(matches) == 0 {
-		return nil, nil, fmt.Errorf("bc: face %q on %q matched 0 active hex8 nodes", faceKey, bodyID)
+		return nil, nil, fmt.Errorf("bc: face %q on %q matched 0 active hex8 nodes (expected >= 1 active Preserve node)", faceKey, bodyID)
 	}
 	return matches, samples, nil
 }
@@ -316,21 +319,66 @@ func MulMat3(a, b Mat3) Mat3 {
 	return out
 }
 
-var unitCardinalAxes = [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}
-
-func buildRemoteRotationColumns(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind) ([]int32, [3][][3]float64) {
-	nodes := make([]int32, len(targets))
-	cols := [3][][3]float64{make([][3]float64, len(targets)), make([][3]float64, len(targets)), make([][3]float64, len(targets))}
-	for i, t := range targets {
-		nodes[i] = t.nodeID
-		arm := subVec(grid.NodeCoords[t.nodeID], xr)
-		prior := cs.Projectors[t.nodeID]
-		for axis, eAxis := range unitCardinalAxes {
-			cols[axis][i] = mulMat3Vec(prior, crossVec(eAxis, arm))
-		}
-		recordRemoteNodeDiag(cs, t.nodeID, arm, prior, kind)
+func buildCompatibleRemoteGroup(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind, claimed map[int32]bool) ([]int32, []CoupledMode) {
+	rotAxes := compatibleRemoteRotationAxes(cs, grid, targets, xr, claimed)
+	nodes := claimRemoteGroupNodes(cs, grid, targets, xr, kind, len(rotAxes) > 0, claimed)
+	if len(nodes) == 0 || len(rotAxes) == 0 {
+		return nil, nil
 	}
-	return nodes, cols
+	raw := make([]CoupledMode, len(rotAxes))
+	for k, axis := range rotAxes {
+		raw[k] = make(CoupledMode, len(nodes))
+		for i, nid := range nodes {
+			raw[k][i] = crossVec(axis, subVec(grid.NodeCoords[nid], xr))
+		}
+	}
+	return nodes, orthonormalizeCoupledModes(raw)
+}
+
+func claimRemoteGroupNodes(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind, hasRot bool, claimed map[int32]bool) []int32 {
+	var nodes []int32
+	for _, t := range targets {
+		if claimed[t.nodeID] || !hasRot {
+			setNodeProjector(cs, t.nodeID, kind, ZeroMat3)
+			continue
+		}
+		claimed[t.nodeID] = true
+		nodes = append(nodes, t.nodeID)
+		recordRemoteNodeDiag(cs, t.nodeID, subVec(grid.NodeCoords[t.nodeID], xr), cs.Projectors[t.nodeID], kind)
+	}
+	return nodes
+}
+
+func compatibleRemoteRotationAxes(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, claimed map[int32]bool) [][3]float64 {
+	var hMat [3][3]float64
+	var maxArmSq float64
+	for _, t := range targets {
+		arm := subVec(grid.NodeCoords[t.nodeID], xr)
+		maxArmSq = max(maxArmSq, dotVec(arm, arm))
+		p := cs.Projectors[t.nodeID]
+		if claimed[t.nodeID] {
+			p = ZeroMat3
+		}
+		if p == IdentityMat3 {
+			continue
+		}
+		accumulateRotationPenalty(&hMat, p, arm)
+	}
+	return nullspaceAxesSym3(hMat, max(maxArmSq*1e-11, 1e-14))
+}
+
+func accumulateRotationPenalty(hMat *[3][3]float64, p Mat3, arm [3]float64) {
+	// C_i * e_a = (I - P_i) (e_a x arm): penalize any rotation axis violating P_i u_i = u_i.
+	var cols [3][3]float64
+	for a, ea := range [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {
+		u := crossVec(ea, arm)
+		cols[a] = subVec(u, mulMat3Vec(p, u))
+	}
+	for r := range 3 {
+		for c := range 3 {
+			hMat[r][c] += dotVec(cols[r], cols[c])
+		}
+	}
 }
 
 func recordRemoteNodeDiag(cs *ConstraintSet, nid int32, arm [3]float64, prior Mat3, kind model.ConstraintKind) {
@@ -343,21 +391,19 @@ func recordRemoteNodeDiag(cs *ConstraintSet, nid int32, arm [3]float64, prior Ma
 	cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: nid, Kind: kind, Projector: cs.DiagProjectors[nid]})
 }
 
-func orthonormalizeCoupledBasis(cols [3][][3]float64) [][][3]float64 {
-	var basis [][][3]float64
-	for k := range 3 {
-		v := append([][3]float64(nil), cols[k]...)
+func orthonormalizeCoupledModes(cols []CoupledMode) []CoupledMode {
+	var basis []CoupledMode
+	for _, col := range cols {
+		v := append(CoupledMode(nil), col...)
 		for _, q := range basis {
 			proj := coupledDot(q, v)
 			for i := range v {
 				v[i] = subVec(v[i], scaleVec(q[i], proj))
 			}
 		}
-		nrm := math.Sqrt(coupledDot(v, v))
-		if nrm > 1e-9 {
-			inv := 1.0 / nrm
+		if nrm := math.Sqrt(coupledDot(v, v)); nrm > 1e-9 {
 			for i := range v {
-				v[i] = scaleVec(v[i], inv)
+				v[i] = scaleVec(v[i], 1.0/nrm)
 			}
 			basis = append(basis, v)
 		}
@@ -365,7 +411,7 @@ func orthonormalizeCoupledBasis(cols [3][][3]float64) [][][3]float64 {
 	return basis
 }
 
-func coupledDot(a, b [][3]float64) float64 {
+func coupledDot(a, b CoupledMode) float64 {
 	var s float64
 	for i := range a {
 		s += dotVec(a[i], b[i])

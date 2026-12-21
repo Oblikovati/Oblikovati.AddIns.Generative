@@ -3,10 +3,41 @@
 package gpu
 
 import (
+	"math"
+
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/solver/cpu"
 	"oblikovati.org/generative/generative/voxel"
 )
+
+// MaxStagingRingTotalBytes is the 32 MB maximum 4-slot x 8 MB staging ring footprint (#6, #10).
+const MaxStagingRingTotalBytes = 4 * 8 * 1024 * 1024
+
+// EstimateMGCGVramBytes computes the total Vulkan memory footprint (device-local
+// SSBOs across all 4 MG levels + 4-slot chunked staging ring) for a mesh with
+// numFineNodes active H8 nodes, numFineElems active elements, and numConstrained
+// boundary-constrained nodes (#10 <900 MB at 12M DOFs target).
+//
+//	bytes := gpu.EstimateMGCGVramBytes(4_000_000, 3_800_000, 12_000)
+func EstimateMGCGVramBytes(numFineNodes, numFineElems, numConstrained int) int64 {
+	nDOF := int64(numFineNodes) * 3
+	elems := int64(numFineElems) * 8 * 4
+	nodeInc := int64(numFineNodes) * 8 * 4
+	moduli := int64(numFineElems) * 4
+	proj := (int64(numFineNodes) + int64(numConstrained)*9) * 4
+	invDiag := nDOF * 4
+	// 6 fine-level vectors: outer CG (U, R, Z, P, Ap) + fine residual (Res);
+	// fine V-cycle aliases Rhs=R, X=Z, Ax=Ap with zero duplicate fine buffers!
+	fineVecs := 6 * nDOF * 4
+	// Average non-zero trilinear entries per fine node on 2x aligned MG grid = 27/8 = 3.375.
+	nnz01 := int64(math.Ceil(float64(numFineNodes) * 3.375))
+	c1Nodes := max(int64(numFineNodes)/7, 1)
+	rest01 := (c1Nodes+1)*4 + nnz01*4 + ((nnz01+3)/4)*4
+	prol01 := (int64(numFineNodes)+1)*4 + nnz01*4 + ((nnz01+3)/4)*4
+	// Coarse levels 1..3 (~1/7, 1/49, 1/343 of fine size, including Rhs/X/Ax/Res):
+	coarseTotal := int64(float64(elems+nodeInc+moduli+invDiag+4*nDOF*4+rest01+prol01) * (1.0/7.0 + 1.0/49.0 + 1.0/343.0))
+	return elems + nodeInc + moduli + proj + invDiag + fineVecs + rest01 + prol01 + coarseTotal + MaxStagingRingTotalBytes
+}
 
 func (d *Device) ensureSolverPipelines() (solverPipelines, error) {
 	d.pipeMu.Lock()
@@ -25,7 +56,7 @@ func (d *Device) ensureSolverPipelines() (solverPipelines, error) {
 	if p.restrict, err = d.CreatePipeline(6, 4, mgRestrictSpv); err != nil {
 		return p, err
 	}
-	if p.prolong, err = d.CreatePipeline(5, 4, mgProlongSpv); err != nil {
+	if p.prolong, err = d.CreatePipeline(6, 4, mgProlongSpv); err != nil {
 		return p, err
 	}
 	if p.cgAxpyDot, err = d.CreatePipeline(3, 12, cgAxpyDotSpv); err != nil {
@@ -34,7 +65,7 @@ func (d *Device) ensureSolverPipelines() (solverPipelines, error) {
 	if p.sensitivity, err = d.CreatePipeline(5, 16, sensitivitySimpSpv); err != nil {
 		return p, err
 	}
-	if p.filter3D, err = d.CreatePipeline(6, 8, filter3DSpv); err != nil {
+	if p.filter3D, err = d.CreatePipeline(6, 32, filter3DSpv); err != nil {
 		return p, err
 	}
 	if p.heaviside, err = d.CreatePipeline(6, 24, heavisideSpv); err != nil {
@@ -63,7 +94,8 @@ type gpuLevelBuffers struct {
 	bufRestRowPtr BufferHandle
 	bufRestIds    BufferHandle
 	bufRestWts    BufferHandle
-	bufProlF2C    BufferHandle
+	bufProlRowPtr BufferHandle
+	bufProlIds    BufferHandle
 	bufProlWts    BufferHandle
 
 	bufRhs BufferHandle
@@ -131,23 +163,26 @@ func (d *Device) populateLevelOperatorBuffers(lb *gpuLevelBuffers, op *cpu.Level
 	if lb.bufNodeInc, err = d.allocAndTrack(lb, lb.numNodes*8*4); err != nil {
 		return err
 	}
-	if lb.bufProj, err = d.allocAndTrack(lb, lb.numNodes*9*4); err != nil {
+	projWords := packSparseProjectorTable(op.Projectors)
+	if lb.bufProj, err = d.allocAndTrack(lb, len(projWords)*4); err != nil {
 		return err
 	}
 	if lb.bufInvDiag, err = d.allocAndTrack(lb, nDOF*4); err != nil {
 		return err
 	}
-	if lb.bufRhs, err = d.allocAndTrack(lb, nDOF*4); err != nil {
-		return err
-	}
-	if lb.bufX, err = d.allocAndTrack(lb, nDOF*4); err != nil {
-		return err
-	}
-	if lb.bufAx, err = d.allocAndTrack(lb, nDOF*4); err != nil {
-		return err
-	}
 	if lb.bufRes, err = d.allocAndTrack(lb, nDOF*4); err != nil {
 		return err
+	}
+	if isCoarse {
+		if lb.bufRhs, err = d.allocAndTrack(lb, nDOF*4); err != nil {
+			return err
+		}
+		if lb.bufX, err = d.allocAndTrack(lb, nDOF*4); err != nil {
+			return err
+		}
+		if lb.bufAx, err = d.allocAndTrack(lb, nDOF*4); err != nil {
+			return err
+		}
 	}
 
 	if err := d.UploadFloat32(lb.bufK0, f64SliceToF32(op.K0[:])); err != nil {
@@ -162,7 +197,7 @@ func (d *Device) populateLevelOperatorBuffers(lb *gpuLevelBuffers, op *cpu.Level
 	if err := d.UploadInt32(lb.bufNodeInc, buildNodeIncidenceTable(lb.numNodes, op.Level.ElemNodes)); err != nil {
 		return err
 	}
-	if err := d.UploadFloat32(lb.bufProj, flattenProjectors(op.Projectors)); err != nil {
+	if err := d.UploadUint32(lb.bufProj, projWords); err != nil {
 		return err
 	}
 	if err := d.UploadFloat32(lb.bufInvDiag, f64SliceToF32(op.InvDiag)); err != nil {
@@ -177,6 +212,22 @@ func (d *Device) populateLevelOperatorBuffers(lb *gpuLevelBuffers, op *cpu.Level
 		return nil
 	}
 	return d.populateTransferBuffers(lb, op.Level)
+}
+
+func packSparseProjectorTable(projs []bc.Mat3) []uint32 {
+	n := len(projs)
+	words := make([]uint32, n, n+256)
+	for i, p := range projs {
+		if p == bc.IdentityMat3 {
+			words[i] = ^uint32(0) // -1 -> unconstrained fast path
+			continue
+		}
+		words[i] = uint32(len(words))
+		for k := range 9 {
+			words = append(words, math.Float32bits(float32(p[k])))
+		}
+	}
+	return words
 }
 
 func (d *Device) populateCoupledBuffers(lb *gpuLevelBuffers, groups []bc.CoupledGroup, nDOF int) error {
@@ -220,37 +271,103 @@ func (d *Device) populateCoupledBuffers(lb *gpuLevelBuffers, groups []bc.Coupled
 }
 
 func (d *Device) populateTransferBuffers(lb *gpuLevelBuffers, lvl voxel.MGLevel) error {
-	rowPtr, fineIds, fineWts := buildRestrictionCSR(lb.numNodes, lvl.FineToCoarse, lvl.FineWeights)
+	rRowPtr, rFineIds, rPackedWts := buildRestrictionCSRPacked(lb.numNodes, lvl.FineToCoarse, lvl.FineWeights)
+	pRowPtr, pCoarseIds, pPackedWts := buildProlongationCSRPacked(lvl.FineToCoarse, lvl.FineWeights)
 	var err error
-	if lb.bufRestRowPtr, err = d.allocAndTrack(lb, len(rowPtr)*4); err != nil {
+	if lb.bufRestRowPtr, err = d.allocAndTrack(lb, len(rRowPtr)*4); err != nil {
 		return err
 	}
-	if lb.bufRestIds, err = d.allocAndTrack(lb, max(len(fineIds)*4, 16)); err != nil {
+	if lb.bufRestIds, err = d.allocAndTrack(lb, max(len(rFineIds)*4, 16)); err != nil {
 		return err
 	}
-	if lb.bufRestWts, err = d.allocAndTrack(lb, max(len(fineWts)*4, 16)); err != nil {
+	if lb.bufRestWts, err = d.allocAndTrack(lb, max(len(rPackedWts)*4, 16)); err != nil {
 		return err
 	}
-	f2cFlat, fwFlat := flattenProlongation(lvl.FineToCoarse, lvl.FineWeights)
-	if lb.bufProlF2C, err = d.allocAndTrack(lb, len(f2cFlat)*4); err != nil {
+	if lb.bufProlRowPtr, err = d.allocAndTrack(lb, len(pRowPtr)*4); err != nil {
 		return err
 	}
-	if lb.bufProlWts, err = d.allocAndTrack(lb, len(fwFlat)*4); err != nil {
+	if lb.bufProlIds, err = d.allocAndTrack(lb, max(len(pCoarseIds)*4, 16)); err != nil {
 		return err
 	}
-	if err := d.UploadInt32(lb.bufRestRowPtr, rowPtr); err != nil {
+	if lb.bufProlWts, err = d.allocAndTrack(lb, max(len(pPackedWts)*4, 16)); err != nil {
 		return err
 	}
-	if err := d.UploadInt32(lb.bufRestIds, fineIds); err != nil {
+	if err := d.UploadInt32(lb.bufRestRowPtr, rRowPtr); err != nil {
 		return err
 	}
-	if err := d.UploadFloat32(lb.bufRestWts, fineWts); err != nil {
+	if err := d.UploadInt32(lb.bufRestIds, rFineIds); err != nil {
 		return err
 	}
-	if err := d.UploadInt32(lb.bufProlF2C, f2cFlat); err != nil {
+	if err := d.UploadUint32(lb.bufRestWts, rPackedWts); err != nil {
 		return err
 	}
-	return d.UploadFloat32(lb.bufProlWts, fwFlat)
+	if err := d.UploadInt32(lb.bufProlRowPtr, pRowPtr); err != nil {
+		return err
+	}
+	if err := d.UploadInt32(lb.bufProlIds, pCoarseIds); err != nil {
+		return err
+	}
+	return d.UploadUint32(lb.bufProlWts, pPackedWts)
+}
+
+func packWeights240(wts []uint8) []uint32 {
+	words := make([]uint32, (len(wts)+3)/4)
+	for i, b := range wts {
+		words[i>>2] |= uint32(b) << ((uint(i) & 3) * 8)
+	}
+	return words
+}
+
+func quantizeWeight240(w float64) uint8 {
+	q := int(math.Round(w * 240.0))
+	return uint8(min(max(q, 0), 240))
+}
+
+func buildRestrictionCSRPacked(numCoarse int, f2c [][8]int32, fw [][8]float64) ([]int32, []int32, []uint32) {
+	counts := make([]int32, numCoarse)
+	for fn, cids := range f2c {
+		for c, cid := range cids {
+			if cid >= 0 && fw[fn][c] > 0 {
+				counts[cid]++
+			}
+		}
+	}
+	rowPtr := make([]int32, numCoarse+1)
+	for i, cnt := range counts {
+		rowPtr[i+1] = rowPtr[i] + cnt
+	}
+	total := rowPtr[numCoarse]
+	ids := make([]int32, total)
+	rawWts := make([]uint8, total)
+	cursor := append([]int32(nil), rowPtr[:numCoarse]...)
+	for fn, cids := range f2c {
+		for c, cid := range cids {
+			if cid >= 0 && fw[fn][c] > 0 {
+				pos := cursor[cid]
+				ids[pos] = int32(fn)
+				rawWts[pos] = quantizeWeight240(fw[fn][c])
+				cursor[cid]++
+			}
+		}
+	}
+	return rowPtr, ids, packWeights240(rawWts)
+}
+
+func buildProlongationCSRPacked(f2c [][8]int32, fw [][8]float64) ([]int32, []int32, []uint32) {
+	nFine := len(f2c)
+	rowPtr := make([]int32, nFine+1)
+	ids := make([]int32, 0, nFine*4)
+	rawWts := make([]uint8, 0, nFine*4)
+	for fn, cids := range f2c {
+		for c, cid := range cids {
+			if cid >= 0 && fw[fn][c] > 0 {
+				ids = append(ids, cid)
+				rawWts = append(rawWts, quantizeWeight240(fw[fn][c]))
+			}
+		}
+		rowPtr[fn+1] = int32(len(ids))
+	}
+	return rowPtr, ids, packWeights240(rawWts)
 }
 
 func buildNodeIncidenceTable(numNodes int, elems [][8]int32) []int32 {
@@ -271,64 +388,12 @@ func buildNodeIncidenceTable(numNodes int, elems [][8]int32) []int32 {
 	return table
 }
 
-func buildRestrictionCSR(numCoarse int, f2c [][8]int32, fw [][8]float64) ([]int32, []int32, []float32) {
-	counts := make([]int32, numCoarse)
-	for fn, cids := range f2c {
-		for c, cid := range cids {
-			if cid >= 0 && fw[fn][c] > 0 {
-				counts[cid]++
-			}
-		}
-	}
-	rowPtr := make([]int32, numCoarse+1)
-	for i, cnt := range counts {
-		rowPtr[i+1] = rowPtr[i] + cnt
-	}
-	total := rowPtr[numCoarse]
-	ids := make([]int32, total)
-	wts := make([]float32, total)
-	cursor := append([]int32(nil), rowPtr[:numCoarse]...)
-	for fn, cids := range f2c {
-		for c, cid := range cids {
-			if cid >= 0 && fw[fn][c] > 0 {
-				pos := cursor[cid]
-				ids[pos] = int32(fn)
-				wts[pos] = float32(fw[fn][c])
-				cursor[cid]++
-			}
-		}
-	}
-	return rowPtr, ids, wts
-}
-
 func flattenElemNodes(elems [][8]int32) []int32 {
 	out := make([]int32, len(elems)*8)
 	for i, c := range elems {
 		copy(out[8*i:8*(i+1)], c[:])
 	}
 	return out
-}
-
-func flattenProjectors(projs []bc.Mat3) []float32 {
-	out := make([]float32, len(projs)*9)
-	for i, p := range projs {
-		for k := range 9 {
-			out[9*i+k] = float32(p[k])
-		}
-	}
-	return out
-}
-
-func flattenProlongation(f2c [][8]int32, fw [][8]float64) ([]int32, []float32) {
-	ids := make([]int32, len(f2c)*8)
-	wts := make([]float32, len(fw)*8)
-	for i := range f2c {
-		copy(ids[8*i:8*(i+1)], f2c[i][:])
-		for c := range 8 {
-			wts[8*i+c] = float32(fw[i][c])
-		}
-	}
-	return ids, wts
 }
 
 func f64SliceToF32(src []float64) []float32 {

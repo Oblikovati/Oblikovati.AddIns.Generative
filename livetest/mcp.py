@@ -1,71 +1,111 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Minimal MCP streamable-HTTP client for driving Oblikovati.AddIns.MCPBridge live tests."""
+"""Minimal typed MCP streamable-HTTP client for Oblikovati.AddIns.MCPBridge live tests."""
 import json
 import urllib.request
-from typing import Any
+from typing import TypeAlias
 
-URL: str = "http://127.0.0.1:7800/mcp"
-SESSION: dict[str, str | None] = {"id": None}
-
-
-def _post(payload: dict[str, Any], want_body: bool = True) -> dict[str, Any] | None:
-    encoded_payload: bytes = json.dumps(payload).encode()
-    headers: dict[str, str] = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-    if SESSION["id"]:
-        headers["Mcp-Session-Id"] = SESSION["id"]
-    req = urllib.request.Request(URL, data=encoded_payload, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        sid = resp.headers.get("Mcp-Session-Id")
-        if sid:
-            SESSION["id"] = sid
-        raw: str = resp.read().decode()
-    if not want_body:
-        return None
-    for line in raw.splitlines():
-        line = line.strip()
-        if line.startswith("data:"):
-            parsed: dict[str, Any] = json.loads(line[5:].strip())
-            return parsed
-    if raw.strip():
-        fallback_parsed: dict[str, Any] = json.loads(raw)
-        return fallback_parsed
-    return None
+JSONScalar: TypeAlias = str | int | float | bool | None
+JSONValue: TypeAlias = JSONScalar | list["JSONValue"] | dict[str, "JSONValue"]
+JSONObject: TypeAlias = dict[str, JSONValue]
 
 
-def initialize() -> dict[str, Any] | None:
-    res = _post({
-        "jsonrpc": "2.0",
-        "id": 0,
-        "method": "initialize",
-        "params": {
+class MCPClient:
+    """Stateful streamable-HTTP JSON-RPC client for Oblikovati.AddIns.MCPBridge.
+
+    Example:
+        client = MCPClient("http://127.0.0.1:7800/mcp")
+        client.initialize()
+    """
+
+    def __init__(self, endpoint_url: str = "http://127.0.0.1:7800/mcp") -> None:
+        self.endpoint_url: str = endpoint_url
+        self.session_id: str | None = None
+
+    def initialize(self) -> JSONObject | None:
+        """Negotiate the MCP protocol session and emit notifications/initialized.
+
+        Example:
+            info = client.initialize()
+        """
+        params: JSONObject = {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
             "clientInfo": {"name": "generative-m2-live", "version": "0.1.0"},
-        },
-    })
-    _post({"jsonrpc": "2.0", "method": "notifications/initialized"}, want_body=False)
-    return res
+        }
+        res: JSONObject | None = self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params})
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, want_body=False)
+        return res
+
+    def call(self, name: str, args: JSONObject | None = None, rid: int = 1) -> JSONObject:
+        """Invoke one MCP tool and return its raw JSON-RPC envelope.
+
+        Example:
+            envelope = client.call("list_bodies", {})
+        """
+        arguments: JSONObject = args if args is not None else {}
+        payload: JSONObject = {"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        res: JSONObject | None = self._post(payload)
+        if res is None:
+            raise RuntimeError(f"MCP tool {name!r} returned None (expected JSON-RPC response object)")
+        return res
+
+    def call_ok(self, name: str, args: JSONObject | None = None) -> JSONObject:
+        """Invoke an MCP tool, raise on error, and decode the text payload JSON.
+
+        Example:
+            bodies = client.call_ok("list_bodies")
+        """
+        res: JSONObject = self.call(name, args)
+        if "error" in res:
+            raise RuntimeError(f"MCP tool {name!r} failed with {res['error']!r} (expected JSON-RPC result)")
+        text_payload: str = _extract_first_content_text(name, res)
+        decoded: JSONObject = json.loads(text_payload)
+        return decoded
+
+    def _post(self, payload: JSONObject, want_body: bool = True) -> JSONObject | None:
+        encoded_payload: bytes = json.dumps(payload).encode("utf-8")
+        req: urllib.request.Request = urllib.request.Request(self.endpoint_url, data=encoded_payload, headers=self._headers())
+        raw: str = self._send_request(req)
+        if not want_body:
+            return None
+        return _parse_sse_or_json(raw)
+
+    def _headers(self) -> dict[str, str]:
+        hdrs: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self.session_id is not None:
+            hdrs["Mcp-Session-Id"] = self.session_id
+        return hdrs
+
+    def _send_request(self, req: urllib.request.Request) -> str:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            sid: str | None = resp.headers.get("Mcp-Session-Id")
+            if sid is not None:
+                self.session_id = sid
+            body_text: str = resp.read().decode("utf-8")
+            return body_text
 
 
-def call(name: str, args: dict[str, Any] | None = None, rid: int = 1) -> dict[str, Any]:
-    res = _post({
-        "jsonrpc": "2.0",
-        "id": rid,
-        "method": "tools/call",
-        "params": {"name": name, "arguments": args or {}},
-    })
-    if res is None:
-        raise RuntimeError(f"MCP tool {name} returned empty response (expected JSON-RPC object)")
-    return res
+def _parse_sse_or_json(raw: str) -> JSONObject | None:
+    for line in raw.splitlines():
+        stripped: str = line.strip()
+        if stripped.startswith("data:"):
+            parsed: JSONObject = json.loads(stripped[5:].strip())
+            return parsed
+    if raw.strip():
+        fallback: JSONObject = json.loads(raw)
+        return fallback
+    return None
 
 
-def call_ok(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
-    res = call(name, args)
-    if "error" in res:
-        raise RuntimeError(f"{name} failed with {res['error']} (expected JSON-RPC result)")
-    parsed_text: dict[str, Any] = json.loads(res["result"]["content"][0]["text"])
-    return parsed_text
+def _extract_first_content_text(tool_name: str, res: JSONObject) -> str:
+    result_val: JSONValue = res.get("result")
+    if not isinstance(result_val, dict):
+        raise RuntimeError(f"MCP tool {tool_name!r} result={result_val!r} (expected dict with content list)")
+    content_val: JSONValue = result_val.get("content")
+    if not isinstance(content_val, list) or not content_val or not isinstance(content_val[0], dict):
+        raise RuntimeError(f"MCP tool {tool_name!r} content={content_val!r} (expected non-empty content item list)")
+    txt: JSONValue = content_val[0].get("text")
+    if not isinstance(txt, str):
+        raise RuntimeError(f"MCP tool {tool_name!r} text={txt!r} (expected JSON string)")
+    return txt

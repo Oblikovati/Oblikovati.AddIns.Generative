@@ -16,10 +16,7 @@ import (
 	"oblikovati.org/generative/generative/model"
 )
 
-const (
-	cmToMM     = 10.0
-	weldSnapMM = 1e-4
-)
+const weldSnapMM = 1e-4
 
 // Triangle stores three vertex indices and the owning CAD FaceKey index.
 type Triangle struct {
@@ -69,7 +66,7 @@ func WeldFacetSoup(bodyKey string, role model.BodyRole, facets wire.FacetSetResu
 	tags := expandFaceTags(len(facets.VertexIndices)/3, facets.IndexCountPerFace)
 	tris := buildWeldedTriangles(facets.VertexIndices, remap, tags)
 	if len(tris) == 0 {
-		return nil, fmt.Errorf("voxel: all triangles degenerate after welding body %q", bodyKey)
+		return nil, fmt.Errorf("voxel: 0/%d triangles non-degenerate after welding body %q (expected >= 1 non-degenerate triangle)", len(facets.VertexIndices)/3, bodyKey)
 	}
 	lo, hi := computeBounds(verts)
 	return &WeldedMesh{BodyKey: bodyKey, Role: role, Vertices: verts, Tris: tris, FaceKeys: append([]string(nil), faceKeys...), MinMM: lo, MaxMM: hi}, nil
@@ -81,6 +78,12 @@ func validateFacetArrays(bodyKey string, coords []float64, indices []int) error 
 	}
 	if len(coords) == 0 || len(indices) == 0 {
 		return fmt.Errorf("voxel: empty facet set for body %q (expected >= 1 triangle)", bodyKey)
+	}
+	nVerts := len(coords) / 3
+	for pos, idx := range indices {
+		if idx < 0 || idx >= nVerts {
+			return fmt.Errorf("voxel: facet vertex index %d at pos %d out of range for body %q (expected 0..%d)", idx, pos, bodyKey, nVerts-1)
+		}
 	}
 	return nil
 }
@@ -166,7 +169,7 @@ func (m *WeldedMesh) findFaceTag(faceKey string) int {
 
 func (m *WeldedMesh) triangleSample(t Triangle) (FaceSample, bool) {
 	a, b, c := m.Vertices[t.V[0]], m.Vertices[t.V[1]], m.Vertices[t.V[2]]
-	nx, ny, nz := cross3(sub3(b, a), sub3(c, a))
+	nx, ny, nz := cross3(Sub3(b, a), Sub3(c, a))
 	dblArea := math.Sqrt(nx*nx + ny*ny + nz*nz)
 	if dblArea <= 1e-12 {
 		return FaceSample{}, false
@@ -260,10 +263,7 @@ func computeBounds(verts [][3]float64) ([3]float64, [3]float64) {
 	return lo, hi
 }
 
-func sub3(a, b [3]float64) [3]float64 {
-	return [3]float64{a[0] - b[0], a[1] - b[1], a[2] - b[2]}
-}
-
 func cross3(a, b [3]float64) (float64, float64, float64) {
-	return a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]
+	c := Cross3Vec(a, b)
+	return c[0], c[1], c[2]
 }
