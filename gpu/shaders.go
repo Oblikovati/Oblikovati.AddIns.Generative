@@ -44,3 +44,6 @@ var stressPNormSpv []byte
 
 //go:embed shaders/stress_adjoint.comp.spv
 var stressAdjointSpv []byte
+
+//go:embed shaders/mass_geo_matvec.comp.spv
+var massGeoMatvecSpv []byte
