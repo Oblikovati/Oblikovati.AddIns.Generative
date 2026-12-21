@@ -47,3 +47,9 @@ var stressAdjointSpv []byte
 
 //go:embed shaders/mass_geo_matvec.comp.spv
 var massGeoMatvecSpv []byte
+
+//go:embed shaders/eikonal_sweep.comp.spv
+var eikonalSweepSpv []byte
+
+//go:embed shaders/levelset_hj.comp.spv
+var levelsetHJSpv []byte
