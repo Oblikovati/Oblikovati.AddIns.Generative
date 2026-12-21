@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* mfg_cutting2d.comp (M3-F15 #15): constant profile along the cutting axis.
+ * mode 0 averages the elements of each column, mode 1 copies the mean to the elements. The
+ * operator is symmetric, so the adjoint uses the same modes with solidValue = 0. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer StartBuf  { uint columnStart[]; };
+layout(std430, set = 0, binding = 1) readonly buffer MemberBuf { uint members[]; };
+layout(std430, set = 0, binding = 2) readonly buffer RuleBuf   { uint rules[]; }; /* 0 design, 1 solid, 2 void */
+layout(std430, set = 0, binding = 3) readonly buffer ColumnBuf { uint columnOf[]; };
+layout(std430, set = 0, binding = 4) readonly buffer InBuf     { float inF[]; };
+layout(std430, set = 0, binding = 5) buffer MeanBuf            { float mean[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer OutBuf   { float outF[]; };
+
+layout(push_constant) uniform Push {
+    uint count;
+    uint mode;
+    float solidValue;
+} pc;
+
+void averageColumn(uint p) {
+    uint first = columnStart[p], last = columnStart[p + 1];
+    mean[p] = rules[p] == 1u ? pc.solidValue : 0.0;
+    if (rules[p] != 0u || first == last) return;
+    float sum = 0.0;
+    for (uint n = first; n < last; n++) sum += inF[members[n]];
+    mean[p] = sum / float(last - first);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    if (pc.mode == 0u) averageColumn(i);
+    else outF[i] = mean[columnOf[i]];
+}

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "mfg_common.glsl"
+
+/* mfg_casting.comp (M3-F15 #15): die casting.
+ * mode 0 sweeps one layer of a die half inward with the draft angle, mode 1 takes each cell
+ * from the die half that forms it, mode 2 is the adjoint of mode 0 (and seeds itself from
+ * the cells of its die half), mode 3 is the probe-ball mean of the wall-thickness limit. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ClassBuf   { uint cellClass[]; };
+layout(std430, set = 0, binding = 1) readonly buffer InBuf      { float inF[]; };
+layout(std430, set = 0, binding = 2) buffer FillBuf             { float fillF[]; };   /* lower die, then upper die */
+layout(std430, set = 0, binding = 3) buffer TermBuf             { vec4 term[]; };     /* w = d fill / d in */
+layout(std430, set = 0, binding = 4) readonly buffer PartingBuf { int parting[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer OutBuf    { float outF[]; };
+layout(std430, set = 0, binding = 6) readonly buffer SeedBuf    { float seed[]; };
+layout(std430, set = 0, binding = 7) buffer AdjointBuf          { float adjoint[]; };
+layout(std430, set = 0, binding = 8) buffer GradBuf             { float gradIn[]; };
+layout(std430, set = 0, binding = 9) readonly buffer ProbeBuf   { ivec4 probe[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 dims;
+    int mode;
+    int axis;
+    int die;     /* 0 lower, 1 upper */
+    int layer;   /* counted from the outer face of the die half */
+    int radius;  /* disc between this layer and the layer that it reads */
+    int probeCount;
+} pc;
+
+int cellsTotal() { return pc.dims.x * pc.dims.y * pc.dims.z; }
+int planeU() { return pc.dims[(pc.axis + 1) % 3]; }
+int planeV() { return pc.dims[(pc.axis + 2) % 3]; }
+
+int discCell(int k, int u, int v, int du, int dv) {
+    if (du * du + dv * dv > pc.radius * pc.radius) return -1;
+    return layerCell(pc.dims, pc.axis, pc.die == 1 ? -1 : 1, k, u + du, v + dv);
+}
+
+vec3 outerExtreme(int base, int u, int v) {
+    float ref = 0.0, total = 0.0, moment = 0.0;
+    for (int dv = -pc.radius; dv <= pc.radius; dv++)
+        for (int du = -pc.radius; du <= pc.radius; du++) {
+            int j = discCell(pc.layer - 1, u, v, du, dv);
+            if (j >= 0) ref = max(ref, fillF[base + j]);
+        }
+    for (int dv = -pc.radius; dv <= pc.radius; dv++)
+        for (int du = -pc.radius; du <= pc.radius; du++) {
+            int j = discCell(pc.layer - 1, u, v, du, dv);
+            if (j < 0) continue;
+            float x = fillF[base + j], w = exp(SHARP * (x - ref));
+            total += w;
+            moment += w * x;
+        }
+    return vec3(moment / total, ref, total);
+}
+
+void sweepDraft(int c, int u, int v) {
+    int base = pc.die * cellsTotal();
+    fillF[base + c] = inF[c];
+    term[base + c] = vec4(0.0, 0.0, 1.0, 1.0);
+    if (pc.layer == 0) return;
+    vec3 outer = outerExtreme(base, u, v);
+    float dIn;
+    fillF[base + c] = softMax2(inF[c], outer.x, dIn);
+    term[base + c] = vec4(outer, dIn);
+}
+
+bool formedByDie(int c, int die) {
+    ivec3 at = coordOf(pc.dims, c);
+    int column = at[(pc.axis + 2) % 3] * planeU() + at[(pc.axis + 1) % 3];
+    return (at[pc.axis] >= parting[column] ? 1 : 0) == die;
+}
+
+void pullDraft(int c, int u, int v) {
+    int base = pc.die * cellsTotal();
+    float sum = cellClass[c] == 2u && formedByDie(c, pc.die) ? seed[c] : 0.0;
+    if (pc.layer + 1 < pc.dims[pc.axis])
+        for (int dv = -pc.radius; dv <= pc.radius; dv++)
+            for (int du = -pc.radius; du <= pc.radius; du++) {
+                int j = discCell(pc.layer + 1, u, v, du, dv);
+                if (j < 0) continue;
+                vec4 t = term[base + j];
+                sum += adjoint[base + j] * (1.0 - t.w) * extremeSlope(t.xyz, SHARP, fillF[base + c]);
+            }
+    adjoint[base + c] = sum;
+    gradIn[c] = (pc.die == 0 ? 0.0 : gradIn[c]) + sum * term[base + c].w;
+}
+
+void probeMean(int c) {
+    outF[c] = 0.0;
+    if (cellClass[c] != 2u) return;
+    ivec3 at = coordOf(pc.dims, c);
+    float sum = 0.0;
+    for (int n = 0; n < pc.probeCount; n++) {
+        int j = cellOrAir(pc.dims, at + probe[n].xyz);
+        if (j >= 0 && cellClass[j] == 2u) sum += inF[j];
+    }
+    outF[c] = sum / float(pc.probeCount);
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (pc.mode == 1 || pc.mode == 3) {
+        if (i >= cellsTotal()) return;
+        if (pc.mode == 3) probeMean(i);
+        else outF[i] = cellClass[i] == 1u ? 1.0 : fillF[(formedByDie(i, 1) ? cellsTotal() : 0) + i];
+        return;
+    }
+    int u = i % planeU(), v = i / planeU();
+    if (v >= planeV()) return;
+    int c = layerCell(pc.dims, pc.axis, pc.die == 1 ? -1 : 1, pc.layer, u, v);
+    if (pc.mode == 0) sweepDraft(c, u, v);
+    else pullDraft(c, u, v);
+}

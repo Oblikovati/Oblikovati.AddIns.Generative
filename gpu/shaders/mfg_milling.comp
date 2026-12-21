@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "mfg_common.glsl"
+
+/* mfg_milling.comp (M3-F15 #15): cutter accessibility for 2.5-, 3-, and 5-axis milling.
+ * Per direction: 0 shadow sweep, 1 terrace floors, 2 blocked tool centres, 3 cutter
+ * coverage. Mode 4 combines the directions. Modes 5 to 9 are the exact adjoints in reverse
+ * order; they read the fields that modes 0 to 3 left for the same direction. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ClassBuf   { uint cellClass[]; };
+layout(std430, set = 0, binding = 1) readonly buffer InBuf      { float inF[]; };
+layout(std430, set = 0, binding = 2) buffer ShadowBuf           { float shadow[]; };
+layout(std430, set = 0, binding = 3) buffer FlatBuf             { float flatF[]; };
+layout(std430, set = 0, binding = 4) buffer BlockedBuf          { float blocked[]; };
+layout(std430, set = 0, binding = 5) buffer ReachedBuf          { float reached[]; }; /* one field per direction */
+layout(std430, set = 0, binding = 6) writeonly buffer OutBuf    { float outF[]; };
+layout(std430, set = 0, binding = 7) readonly buffer StencilBuf { ivec4 offsets[]; };
+layout(std430, set = 0, binding = 8) buffer ToolTermBuf         { vec4 toolTerm[]; };
+layout(std430, set = 0, binding = 9) buffer HeadTermBuf         { vec4 headTerm[]; };
+layout(std430, set = 0, binding = 10) buffer SolidTermBuf       { vec4 solidTerm[]; };
+layout(std430, set = 0, binding = 11) readonly buffer SeedBuf   { float seed[]; };
+layout(std430, set = 0, binding = 12) buffer AdjABuf            { float adjA[]; };
+layout(std430, set = 0, binding = 13) buffer AdjBBuf            { float adjB[]; };
+layout(std430, set = 0, binding = 14) buffer GradBuf            { float gradIn[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 dims;
+    int mode;
+    int axis;
+    int dirSign;
+    int layer;
+    int path;
+    int pathCount;
+    int toolStart;
+    int toolCount;
+    int headStart;
+    int headCount;
+    int terraceCells;
+    int pad;
+    float driftU;
+    float driftV;
+} pc;
+
+int cellsTotal() { return pc.dims.x * pc.dims.y * pc.dims.z; }
+int layerAt(int k, int u, int v) { return layerCell(pc.dims, pc.axis, pc.dirSign, k, u, v); }
+
+/* corner n of the bilinear patch toward the spindle: lateral offset and weight */
+float upstreamCorner(int n, out ivec2 lateral) {
+    vec2 drift = vec2(pc.driftU, pc.driftV), base = floor(drift), f = drift - base;
+    lateral = ivec2(base) + ivec2(n % 2, n / 2);
+    return (n % 2 == 1 ? f.x : 1.0 - f.x) * (n / 2 == 1 ? f.y : 1.0 - f.y);
+}
+
+float shadowAbove(int k, int u, int v) {
+    if (k == 0) return 0.0;
+    float sum = 0.0;
+    for (int n = 0; n < 4; n++) {
+        ivec2 side;
+        float w = upstreamCorner(n, side);
+        int j = w > 0.0 ? layerAt(k - 1, u + side.x, v + side.y) : -1;
+        if (j >= 0) sum += w * shadow[j];
+    }
+    return sum;
+}
+
+void sweepShadow(int c, int u, int v) {
+    float unused;
+    shadow[c] = softMax2(inF[c], shadowAbove(pc.layer, u, v), unused);
+}
+
+int terraceFloor(int k) {
+    int layers = pc.dims[pc.axis];
+    if (pc.terraceCells <= 1 || k < pc.pad) return k;
+    return min(pc.pad + ((k - pc.pad) / pc.terraceCells + 1) * pc.terraceCells, layers) - 1;
+}
+
+int layerOfCell(int c) {
+    int k = coordOf(pc.dims, c)[pc.axis];
+    return pc.dirSign < 0 ? pc.dims[pc.axis] - 1 - k : k;
+}
+
+int cellInLayer(int c, int k) {
+    ivec3 at = coordOf(pc.dims, c);
+    return layerAt(k, at[(pc.axis + 1) % 3], at[(pc.axis + 2) % 3]);
+}
+
+/* Boltzmann extreme of flatF (sharp > 0) or blocked (sharp < 0) over a stencil range */
+float stencilValue(ivec3 at, int n, bool ofBlocked) {
+    int j = cellOrAir(pc.dims, at + offsets[n].xyz);
+    if (j < 0) return 0.0;
+    return ofBlocked ? blocked[j] : flatF[j];
+}
+
+vec4 stencilExtreme(int c, int start, int count, bool ofBlocked) {
+    float sharp = ofBlocked ? -SHARP : SHARP;
+    ivec3 at = coordOf(pc.dims, c);
+    float ref = stencilValue(at, start, ofBlocked), total = 0.0, moment = 0.0;
+    for (int n = 1; n < count; n++) {
+        float x = stencilValue(at, start + n, ofBlocked);
+        if (sharp * x > sharp * ref) ref = x;
+    }
+    for (int n = 0; n < count; n++) {
+        float x = stencilValue(at, start + n, ofBlocked), w = exp(sharp * (x - ref));
+        total += w;
+        moment += w * x;
+    }
+    return vec4(moment / total, ref, total, 0.0);
+}
+
+/* toolTerm.w keeps d blocked / d tool */
+void blockCentres(int c) {
+    vec4 tool = stencilExtreme(c, pc.toolStart, pc.toolCount, false);
+    blocked[c] = tool.x;
+    tool.w = 1.0;
+    if (pc.headCount > 0) {
+        headTerm[c] = stencilExtreme(c, pc.headStart, pc.headCount, false);
+        blocked[c] = softMax2(tool.x, headTerm[c].x, tool.w);
+    }
+    toolTerm[c] = tool;
+}
+
+void coverByCutter(int c) {
+    solidTerm[c] = stencilExtreme(c, pc.toolStart, pc.toolCount, true);
+    reached[pc.path * cellsTotal() + c] = solidTerm[c].x;
+}
+
+vec3 leastSolid(int c) {
+    int total = cellsTotal();
+    float ref = reached[c], sum = 0.0, moment = 0.0;
+    for (int m = 1; m < pc.pathCount; m++) ref = min(ref, reached[m * total + c]);
+    for (int m = 0; m < pc.pathCount; m++) {
+        float x = reached[m * total + c], w = exp(-SHARP * (x - ref));
+        sum += w;
+        moment += w * x;
+    }
+    return vec3(moment / sum, ref, sum);
+}
+
+void combinePaths(int c) { outF[c] = cellClass[c] == 1u ? 1.0 : leastSolid(c).x; }
+
+void seedPath(int c) {
+    adjA[c] = 0.0;
+    if (cellClass[c] != 2u) return;
+    adjA[c] = seed[c] * extremeSlope(leastSolid(c), -SHARP, reached[pc.path * cellsTotal() + c]);
+}
+
+/* Adjoints gather from the cells whose stencil contains c, which are at c - offset. */
+void pullSolid(int c) {
+    ivec3 at = coordOf(pc.dims, c);
+    float sum = 0.0;
+    for (int n = 0; n < pc.toolCount; n++) {
+        int j = cellOrAir(pc.dims, at - offsets[pc.toolStart + n].xyz);
+        if (j >= 0 && adjA[j] != 0.0) sum += adjA[j] * extremeSlope(solidTerm[j].xyz, -SHARP, blocked[c]);
+    }
+    adjB[c] = sum;
+}
+
+void pullBlocked(int c) {
+    ivec3 at = coordOf(pc.dims, c);
+    float sum = 0.0;
+    for (int n = 0; n < pc.toolCount; n++) {
+        int j = cellOrAir(pc.dims, at - offsets[pc.toolStart + n].xyz);
+        if (j >= 0 && adjB[j] != 0.0) sum += adjB[j] * toolTerm[j].w * extremeSlope(toolTerm[j].xyz, SHARP, flatF[c]);
+    }
+    for (int n = 0; n < pc.headCount; n++) {
+        int j = cellOrAir(pc.dims, at - offsets[pc.headStart + n].xyz);
+        if (j >= 0 && adjB[j] != 0.0) sum += adjB[j] * (1.0 - toolTerm[j].w) * extremeSlope(headTerm[j].xyz, SHARP, flatF[c]);
+    }
+    adjA[c] = sum;
+}
+
+void pullTerrace(int c) {
+    int k = layerOfCell(c);
+    adjB[c] = 0.0;
+    if (terraceFloor(k) != k) return;
+    float sum = 0.0;
+    for (int up = k; up >= 0 && terraceFloor(up) == k; up--) sum += adjA[cellInLayer(c, up)];
+    adjB[c] = sum;
+}
+
+/* adjA holds the full adjoint of the shadow, which is complete for layer + 1 */
+void pullShadow(int c, int u, int v) {
+    float sum = adjB[c], dIn;
+    for (int n = 0; n < 4 && pc.layer + 1 < pc.dims[pc.axis]; n++) {
+        ivec2 side;
+        float w = upstreamCorner(n, side);
+        int a = u - side.x, b = v - side.y, j = w > 0.0 ? layerAt(pc.layer + 1, a, b) : -1;
+        if (j < 0) continue;
+        softMax2(inF[j], shadowAbove(pc.layer + 1, a, b), dIn);
+        sum += w * adjA[j] * (1.0 - dIn);
+    }
+    adjA[c] = sum;
+    softMax2(inF[c], shadowAbove(pc.layer, u, v), dIn);
+    gradIn[c] = (pc.path == 0 ? 0.0 : gradIn[c]) + sum * dIn;
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (pc.mode == 0 || pc.mode == 9) {
+        int nu = pc.dims[(pc.axis + 1) % 3], u = i % nu, v = i / nu;
+        if (v >= pc.dims[(pc.axis + 2) % 3]) return;
+        int c = layerAt(pc.layer, u, v);
+        if (pc.mode == 0) sweepShadow(c, u, v);
+        else pullShadow(c, u, v);
+        return;
+    }
+    if (i >= cellsTotal()) return;
+    switch (pc.mode) {
+        case 1: flatF[i] = shadow[cellInLayer(i, terraceFloor(layerOfCell(i)))]; break;
+        case 2: blockCentres(i); break;
+        case 3: coverByCutter(i); break;
+        case 4: combinePaths(i); break;
+        case 5: seedPath(i); break;
+        case 6: pullSolid(i); break;
+        case 7: pullBlocked(i); break;
+        case 8: pullTerrace(i); break;
+    }
+}

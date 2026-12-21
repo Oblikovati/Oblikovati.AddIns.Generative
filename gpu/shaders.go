@@ -56,3 +56,12 @@ var levelsetHJSpv []byte
 
 //go:embed shaders/mfg_additive.comp.spv
 var mfgAdditiveSpv []byte
+
+//go:embed shaders/mfg_milling.comp.spv
+var mfgMillingSpv []byte
+
+//go:embed shaders/mfg_cutting2d.comp.spv
+var mfgCutting2DSpv []byte
+
+//go:embed shaders/mfg_casting.comp.spv
+var mfgCastingSpv []byte

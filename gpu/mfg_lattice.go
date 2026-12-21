@@ -49,8 +49,8 @@ func (s *latticeStage) uploadClasses(buf BufferHandle) error {
 }
 
 func (s *latticeStage) uploadElements(buf BufferHandle, elem []float64, scale float64) error {
-	if len(elem) != len(s.lat.CellOf) {
-		return fmt.Errorf("gpu: manufacturing stage got %d values (expected %d elements)", len(elem), len(s.lat.CellOf))
+	if err := expectElements(len(elem), len(s.lat.CellOf)); err != nil {
+		return err
 	}
 	clear(s.cells)
 	for e, c := range s.lat.CellOf {
@@ -121,3 +121,29 @@ func pushWords(ints []int, floats ...float64) []byte {
 }
 
 func groupsOf64(n int) uint32 { return uint32((n + 63) / 64) }
+
+func expectElements(got, want int) error {
+	if got != want {
+		return fmt.Errorf("gpu: manufacturing stage got %d values (expected %d elements)", got, want)
+	}
+	return nil
+}
+
+// appendOffsets packs cell offsets as ivec4.
+func appendOffsets(dst []int32, offsets [][3]int) []int32 {
+	for _, o := range offsets {
+		dst = append(dst, int32(o[0]), int32(o[1]), int32(o[2]), 0)
+	}
+	return dst
+}
+
+// replaceBuffer gives slot a buffer of the exact size of a table and uploads the table.
+func (s *latticeStage) replaceBuffer(slot int, table []int32) error {
+	h, err := s.dev.AllocBuffer(4 * max(len(table), 4))
+	if err != nil {
+		return err
+	}
+	s.dev.freeHandles(s.handles[slot : slot+1])
+	s.handles[slot] = h
+	return s.dev.UploadInt32(h, table)
+}
