@@ -18,7 +18,11 @@ typedef struct {
     VkBuffer buffer;
     VkDeviceMemory memory;
     void *mapped;
-    VkDeviceSize capacity;
+    VkDeviceSize slotCapacity;
+    VkDeviceSize totalCapacity;
+    VkFence fences[OBK_VK_RING_SLOTS];
+    VkCommandBuffer cmds[OBK_VK_RING_SLOTS];
+    int32_t head;
 } StagingRing;
 
 typedef struct {
@@ -58,7 +62,8 @@ struct VkGenDevice {
 char *vkgen_dup_err(const char *fmt, ...);
 int vkgen_find_memory_type(VkPhysicalDevice phys, uint32_t typeBits, VkMemoryPropertyFlags req, uint32_t *out);
 void vkgen_record_barrier2(VkCommandBuffer cmd);
-int vkgen_ensure_staging(VkGenDevice *dev, VkDeviceSize needed, char **errOut);
+int vkgen_ensure_staging(VkGenDevice *dev, VkDeviceSize slotBytes, char **errOut);
+void vkgen_destroy_staging(VkGenDevice *dev);
 int vkgen_begin_single_cmd(VkGenDevice *dev, VkCommandBuffer *cmdOut, char **errOut);
 int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut);
 

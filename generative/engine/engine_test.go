@@ -41,7 +41,7 @@ func (f *fakeHostCaller) Call(method string, _ []byte) ([]byte, error) {
 		return json.Marshal(wire.FacetSetResult{
 			VertexCount:       8,
 			FacetCount:        12,
-			VertexCoordinates: []float64{0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1},
+			VertexCoordinates: []float64{0, 0, 0, 4, 0, 0, 4, 1, 0, 0, 1, 0, 0, 0, 1, 4, 0, 1, 4, 1, 1, 0, 1, 1},
 			VertexIndices:     []int{0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7},
 			IndexCountPerFace: []int{18, 18},
 		})
@@ -99,16 +99,23 @@ func TestEngineInteractiveEnvironmentAndTaskPanels(t *testing.T) {
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryKind, Value: "cyclic"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryOrder, Value: "6"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskSymmetryID, Accepted: true}))
-	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlConstraintKind, Value: "pin"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlConstraintKind, Value: "remote"}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: bc.CtrlConstraintRefs, Refs: []string{"B1:F1"}}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinRadial, Value: "true"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinAxial, Value: "true"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinTangent, Value: "false"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLockRotations, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlAxisDirZ, Value: "1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlRemoteX, Value: "-5"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskConstraintID, Accepted: true}))
+	send(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: ui.FormatNodeRef(ui.NodeLoadCase, "STUDY_1", "LC_1")}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadKind, Value: "bearing"}))
+	send(json.Marshal(wire.PanelReferencesChangedEvent{Type: wire.EventPanelReferencesChanged, ControlId: bc.CtrlLoadRefs, Refs: []string{"face:B1:F2"}}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadMag, Value: "2500"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirX, Value: "1"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirY, Value: "0"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirZ, Value: "-1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadRemoteX, Value: "10"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskLoadID, Accepted: true}))
 	// Toggle Live 3D Previewer on and off once Preserve, Constraint, and Load are assigned!
 	send(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdPreviewer}))

@@ -42,30 +42,32 @@ type PipelineHandle int32
 
 // DispatchOp describes one compute shader dispatch within a synchronized batch.
 type DispatchOp struct {
-	Pipeline PipelineHandle
-	Buffers  []BufferHandle
-	PushData []byte
-	GroupX   uint32
-	GroupY   uint32
-	GroupZ   uint32
+	Pipeline      PipelineHandle
+	Buffers       []BufferHandle
+	PushConstants []byte
+	GroupX        uint32
+	GroupY        uint32
+	GroupZ        uint32
 }
 
 type solverPipelines struct {
-	ready       bool
-	matvec      PipelineHandle
-	smooth      PipelineHandle
-	restrict    PipelineHandle
-	prolong     PipelineHandle
-	cgAxpyDot   PipelineHandle
-	sensitivity PipelineHandle
-	filter3D    PipelineHandle
-	heaviside   PipelineHandle
+	ready        bool
+	matvec       PipelineHandle
+	smooth       PipelineHandle
+	restrict     PipelineHandle
+	prolong      PipelineHandle
+	cgAxpyDot    PipelineHandle
+	sensitivity  PipelineHandle
+	filter3D     PipelineHandle
+	heaviside    PipelineHandle
+	remoteCouple PipelineHandle
 }
 
 // Device owns an isolated Vulkan 1.3 compute instance, logical device, SSBO pool,
-// and reusable staging upload/readback ring buffer (#6).
+// and 4-slot fence-synchronized staging upload/readback ring buffer (#6).
 type Device struct {
 	mu           sync.Mutex
+	pipeMu       sync.Mutex
 	raw          *C.VkGenDevice
 	info         DeviceInfo
 	smokePipe    PipelineHandle
@@ -108,6 +110,13 @@ func (d *Device) Info() DeviceInfo {
 	return d.info
 }
 
+// IsHardwareGPU reports whether the selected Vulkan device is a discrete or integrated hardware GPU.
+//
+//	hw := dev.IsHardwareGPU()
+func (d *Device) IsHardwareGPU() bool {
+	return d.info.DeviceType == 1 || d.info.DeviceType == 2
+}
+
 // ValidationErrors returns the count of Khronos validation warnings or errors recorded.
 //
 //	n := dev.ValidationErrors()
@@ -143,7 +152,7 @@ func (d *Device) AllocBuffer(byteSize int) (BufferHandle, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return -1, fmt.Errorf("gpu: AllocBuffer called on closed Device")
+		return -1, fmt.Errorf("gpu: AllocBuffer(size=%d) on closed Device (expected open *gpu.Device)", byteSize)
 	}
 	var cErr *C.char
 	id := C.vkgen_alloc_buffer(d.raw, C.uint64_t(byteSize), &cErr)
@@ -176,7 +185,7 @@ func (d *Device) ZeroBuffer(buf BufferHandle, byteSize int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return fmt.Errorf("gpu: ZeroBuffer called on closed Device")
+		return fmt.Errorf("gpu: ZeroBuffer(buf=%d, size=%d) on closed Device (expected open *gpu.Device)", buf, byteSize)
 	}
 	var cErr *C.char
 	if C.vkgen_zero_buffer(d.raw, C.int32_t(buf), C.uint64_t(max(byteSize, 0)), &cErr) != 0 {
@@ -195,7 +204,7 @@ func (d *Device) UploadBytes(buf BufferHandle, src []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return fmt.Errorf("gpu: UploadBytes called on closed Device")
+		return fmt.Errorf("gpu: UploadBytes(buf=%d, len=%d) on closed Device (expected open *gpu.Device)", buf, len(src))
 	}
 	var cErr *C.char
 	rc := C.vkgen_upload(d.raw, C.int32_t(buf), unsafe.Pointer(&src[0]), C.uint64_t(len(src)), &cErr)
@@ -215,7 +224,7 @@ func (d *Device) DownloadBytes(buf BufferHandle, dst []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return fmt.Errorf("gpu: DownloadBytes called on closed Device")
+		return fmt.Errorf("gpu: DownloadBytes(buf=%d, len=%d) on closed Device (expected open *gpu.Device)", buf, len(dst))
 	}
 	var cErr *C.char
 	rc := C.vkgen_download(d.raw, C.int32_t(buf), unsafe.Pointer(&dst[0]), C.uint64_t(len(dst)), &cErr)
@@ -232,8 +241,7 @@ func (d *Device) UploadFloat32(buf BufferHandle, src []float32) error {
 	if len(src) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4)
-	return d.UploadBytes(buf, raw)
+	return d.UploadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4))
 }
 
 // DownloadFloat32 reads len(dst) float32 values from device-local SSBO buf.
@@ -243,8 +251,7 @@ func (d *Device) DownloadFloat32(buf BufferHandle, dst []float32) error {
 	if len(dst) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
-	return d.DownloadBytes(buf, raw)
+	return d.DownloadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4))
 }
 
 // UploadUint32 uploads a uint32 slice into device-local SSBO buf.
@@ -254,8 +261,7 @@ func (d *Device) UploadUint32(buf BufferHandle, src []uint32) error {
 	if len(src) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4)
-	return d.UploadBytes(buf, raw)
+	return d.UploadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4))
 }
 
 // DownloadUint32 reads len(dst) uint32 words from device-local SSBO buf.
@@ -265,8 +271,7 @@ func (d *Device) DownloadUint32(buf BufferHandle, dst []uint32) error {
 	if len(dst) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
-	return d.DownloadBytes(buf, raw)
+	return d.DownloadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4))
 }
 
 // UploadInt32 uploads an int32 slice into device-local SSBO buf.
@@ -276,8 +281,7 @@ func (d *Device) UploadInt32(buf BufferHandle, src []int32) error {
 	if len(src) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4)
-	return d.UploadBytes(buf, raw)
+	return d.UploadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), len(src)*4))
 }
 
 // DownloadInt32 reads len(dst) int32 values from device-local SSBO buf.
@@ -287,8 +291,7 @@ func (d *Device) DownloadInt32(buf BufferHandle, dst []int32) error {
 	if len(dst) == 0 {
 		return nil
 	}
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
-	return d.DownloadBytes(buf, raw)
+	return d.DownloadBytes(buf, unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4))
 }
 
 // CreatePipeline compiles embedded SPIR-V bytes into a compute pipeline.
@@ -298,10 +301,13 @@ func (d *Device) CreatePipeline(bindingCount, pushBytes int, spv []byte) (Pipeli
 	if len(spv) == 0 || len(spv)%4 != 0 {
 		return -1, fmt.Errorf("gpu: invalid SPIR-V byte length %d (expected positive multiple of 4)", len(spv))
 	}
+	if pushBytes < 0 || pushBytes > int(C.OBK_VK_MAX_PUSH_BYTES) {
+		return -1, fmt.Errorf("gpu: invalid pushConstantBytes %d (expected 0..%d)", pushBytes, int(C.OBK_VK_MAX_PUSH_BYTES))
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return -1, fmt.Errorf("gpu: CreatePipeline called on closed Device")
+		return -1, fmt.Errorf("gpu: CreatePipeline(bindings=%d, pushBytes=%d) on closed Device (expected open *gpu.Device)", bindingCount, pushBytes)
 	}
 	var cErr *C.char
 	id := C.vkgen_create_pipeline(
@@ -329,19 +335,19 @@ func (d *Device) SubmitBatch(ops []DispatchOp, maxOpsPerSlice int) error {
 	cOps := make([]C.VkGenDispatchOp, len(ops))
 	for i, op := range ops {
 		if len(op.Buffers) > int(C.OBK_VK_MAX_BINDINGS) {
-			return fmt.Errorf("gpu: op %d has %d bindings (max %d)", i, len(op.Buffers), int(C.OBK_VK_MAX_BINDINGS))
+			return fmt.Errorf("gpu: op %d has %d bindings (expected <= %d)", i, len(op.Buffers), int(C.OBK_VK_MAX_BINDINGS))
 		}
-		if len(op.PushData) > 128 {
-			return fmt.Errorf("gpu: op %d push constants %d bytes > 128", i, len(op.PushData))
+		if len(op.PushConstants) > int(C.OBK_VK_MAX_PUSH_BYTES) {
+			return fmt.Errorf("gpu: op %d push constants %d bytes (expected <= %d)", i, len(op.PushConstants), int(C.OBK_VK_MAX_PUSH_BYTES))
 		}
 		cOps[i].pipelineId = C.int32_t(op.Pipeline)
 		cOps[i].bindingCount = C.int32_t(len(op.Buffers))
 		for b, h := range op.Buffers {
 			cOps[i].bufferIds[b] = C.int32_t(h)
 		}
-		cOps[i].pushBytes = C.uint32_t(len(op.PushData))
-		for k, v := range op.PushData {
-			cOps[i].pushData[k] = C.uint8_t(v)
+		cOps[i].pushBytes = C.uint32_t(len(op.PushConstants))
+		for k, v := range op.PushConstants {
+			cOps[i].pushConstants[k] = C.uint8_t(v)
 		}
 		cOps[i].groupX = C.uint32_t(max(op.GroupX, 1))
 		cOps[i].groupY = C.uint32_t(max(op.GroupY, 1))
@@ -350,7 +356,7 @@ func (d *Device) SubmitBatch(ops []DispatchOp, maxOpsPerSlice int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.raw == nil {
-		return fmt.Errorf("gpu: SubmitBatch called on closed Device")
+		return fmt.Errorf("gpu: SubmitBatch(ops=%d) on closed Device (expected open *gpu.Device)", len(ops))
 	}
 	var cErr *C.char
 	rc := C.vkgen_submit_batch(d.raw, &cOps[0], C.int32_t(len(cOps)), C.int32_t(maxOpsPerSlice), &cErr)
@@ -366,7 +372,7 @@ func (d *Device) SubmitBatch(ops []DispatchOp, maxOpsPerSlice int) error {
 //	out, total, err := dev.RunSmokeSaxpyReduce(2.5, a, b)
 func (d *Device) RunSmokeSaxpyReduce(alpha float32, a, b []float32) ([]float32, float64, error) {
 	if len(a) != len(b) || len(a) == 0 {
-		return nil, 0, fmt.Errorf("gpu: RunSmokeSaxpyReduce mismatched or empty slices (len(a)=%d len(b)=%d)", len(a), len(b))
+		return nil, 0, fmt.Errorf("gpu: RunSmokeSaxpyReduce mismatched or empty slices (len(a)=%d len(b)=%d; expected equal > 0)", len(a), len(b))
 	}
 	pipe, err := d.ensureSmokePipeline()
 	if err != nil {
@@ -405,12 +411,12 @@ func (d *Device) RunSmokeSaxpyReduce(alpha float32, a, b []float32) ([]float32, 
 	binary.LittleEndian.PutUint32(pc[0:4], uint32(n))
 	binary.LittleEndian.PutUint32(pc[4:8], math.Float32bits(alpha))
 	op := DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{bufA, bufB, bufC, bufPart},
-		PushData: pc[:],
-		GroupX:   groups,
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{bufA, bufB, bufC, bufPart},
+		PushConstants: pc[:],
+		GroupX:        groups,
+		GroupY:        1,
+		GroupZ:        1,
 	}
 	if err := d.SubmitBatch([]DispatchOp{op}, DefaultSliceDispatches); err != nil {
 		return nil, 0, err
@@ -431,6 +437,8 @@ func (d *Device) RunSmokeSaxpyReduce(alpha float32, a, b []float32) ([]float32, 
 }
 
 func (d *Device) ensureSmokePipeline() (PipelineHandle, error) {
+	d.pipeMu.Lock()
+	defer d.pipeMu.Unlock()
 	if d.hasSmokePipe {
 		return d.smokePipe, nil
 	}
@@ -445,7 +453,7 @@ func (d *Device) ensureSmokePipeline() (PipelineHandle, error) {
 
 func wrapVkErr(action string, cErr *C.char) error {
 	if cErr == nil {
-		return fmt.Errorf("gpu: %s failed", action)
+		return fmt.Errorf("gpu: %s failed (expected VK_SUCCESS)", action)
 	}
 	msg := C.GoString(cErr)
 	C.vkgen_free_error(cErr)

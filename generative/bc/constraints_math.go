@@ -280,27 +280,7 @@ func cylindricalFrame(pt, axisOrig, axisDir, fallbackNorm [3]float64) (er, et, e
 
 func subtractRank1Projector(p Mat3, unitDir [3]float64) Mat3 {
 	u := normalize3(unitDir)
-	var out Mat3
-	for r := range 3 {
-		for c := range 3 {
-			nn := u[r] * u[c]
-			idMinus := -nn
-			if r == c {
-				idMinus += 1.0
-			}
-			for k := range 3 {
-				out[3*r+c] += idMinus * p[3*k+c] * boolDelta(r, k)
-			}
-		}
-	}
-	return mulMat3(rank1Complement(u), p)
-}
-
-func boolDelta(a, b int) float64 {
-	if a == b {
-		return 1
-	}
-	return 0
+	return MulMat3(rank1Complement(u), p)
 }
 
 func rank1Complement(u [3]float64) Mat3 {
@@ -311,17 +291,22 @@ func rank1Complement(u [3]float64) Mat3 {
 	}
 }
 
-// composeOrthogonalProjectors computes the orthogonal projector onto Range(A) ∩ Range(B)
-// so intersecting planar/pin constraints remain symmetric idempotent (P^T = P, P^2 = P).
-func composeOrthogonalProjectors(a, b Mat3) Mat3 {
+// ComposeOrthogonalProjectors computes the symmetric idempotent projector onto
+// Range(a) ∩ Range(b) via alternating projections (#8, #9).
+//
+//	composed := bc.ComposeOrthogonalProjectors(projA, projB)
+func ComposeOrthogonalProjectors(a, b Mat3) Mat3 {
 	prod := a
 	for range 6 {
-		prod = mulMat3(a, mulMat3(b, prod))
+		prod = MulMat3(a, MulMat3(b, prod))
 	}
 	return symmetrizeMat3(prod)
 }
 
-func mulMat3(a, b Mat3) Mat3 {
+// MulMat3 multiplies two row-major 3x3 matrices a * b.
+//
+//	ab := bc.MulMat3(a, b)
+func MulMat3(a, b Mat3) Mat3 {
 	var out Mat3
 	for r := range 3 {
 		for c := range 3 {
@@ -329,6 +314,63 @@ func mulMat3(a, b Mat3) Mat3 {
 		}
 	}
 	return out
+}
+
+var unitCardinalAxes = [3][3]float64{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}
+
+func buildRemoteRotationColumns(cs *ConstraintSet, grid *voxel.BrickGrid, targets []faceNodeMatch, xr [3]float64, kind model.ConstraintKind) ([]int32, [3][][3]float64) {
+	nodes := make([]int32, len(targets))
+	cols := [3][][3]float64{make([][3]float64, len(targets)), make([][3]float64, len(targets)), make([][3]float64, len(targets))}
+	for i, t := range targets {
+		nodes[i] = t.nodeID
+		arm := subVec(grid.NodeCoords[t.nodeID], xr)
+		prior := cs.Projectors[t.nodeID]
+		for axis, eAxis := range unitCardinalAxes {
+			cols[axis][i] = mulMat3Vec(prior, crossVec(eAxis, arm))
+		}
+		recordRemoteNodeDiag(cs, t.nodeID, arm, prior, kind)
+	}
+	return nodes, cols
+}
+
+func recordRemoteNodeDiag(cs *ConstraintSet, nid int32, arm [3]float64, prior Mat3, kind model.ConstraintKind) {
+	radProj := IdentityMat3
+	if norm3(arm) > 1e-9 {
+		radProj = subtractRank1Projector(IdentityMat3, normalize3(arm))
+	}
+	cs.DiagProjectors[nid] = ComposeOrthogonalProjectors(prior, radProj)
+	cs.Projectors[nid] = IdentityMat3
+	cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: nid, Kind: kind, Projector: cs.DiagProjectors[nid]})
+}
+
+func orthonormalizeCoupledBasis(cols [3][][3]float64) [][][3]float64 {
+	var basis [][][3]float64
+	for k := range 3 {
+		v := append([][3]float64(nil), cols[k]...)
+		for _, q := range basis {
+			proj := coupledDot(q, v)
+			for i := range v {
+				v[i] = subVec(v[i], scaleVec(q[i], proj))
+			}
+		}
+		nrm := math.Sqrt(coupledDot(v, v))
+		if nrm > 1e-9 {
+			inv := 1.0 / nrm
+			for i := range v {
+				v[i] = scaleVec(v[i], inv)
+			}
+			basis = append(basis, v)
+		}
+	}
+	return basis
+}
+
+func coupledDot(a, b [][3]float64) float64 {
+	var s float64
+	for i := range a {
+		s += dotVec(a[i], b[i])
+	}
+	return s
 }
 
 func symmetrizeMat3(m Mat3) Mat3 {

@@ -9,67 +9,9 @@ static VkDeviceSize alignUp4(VkDeviceSize sz) {
     return (sz + 3u) & ~(VkDeviceSize)3u;
 }
 
-int vkgen_ensure_staging(VkGenDevice *dev, VkDeviceSize needed, char **errOut) {
-    if (needed == 0) needed = 64;
-    if (dev->staging.buffer != VK_NULL_HANDLE && dev->staging.capacity >= needed) {
-        return 1;
-    }
-    if (dev->staging.buffer != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(dev->device);
-        vkUnmapMemory(dev->device, dev->staging.memory);
-        vkDestroyBuffer(dev->device, dev->staging.buffer, NULL);
-        vkFreeMemory(dev->device, dev->staging.memory, NULL);
-        memset(&dev->staging, 0, sizeof(dev->staging));
-    }
-    VkDeviceSize cap = 4u * 1024u * 1024u;
-    while (cap < needed) cap *= 2u;
-
-    VkBufferCreateInfo bci;
-    memset(&bci, 0, sizeof(bci));
-    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bci.size = cap;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(dev->device, &bci, NULL, &dev->staging.buffer) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateBuffer(staging %llu bytes) failed", (unsigned long long)cap);
-        return 0;
-    }
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(dev->device, dev->staging.buffer, &req);
-    uint32_t memType = 0;
-    if (!vkgen_find_memory_type(dev->physicalDevice, req.memoryTypeBits,
-                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &memType)) {
-        vkDestroyBuffer(dev->device, dev->staging.buffer, NULL);
-        dev->staging.buffer = VK_NULL_HANDLE;
-        *errOut = vkgen_dup_err("no host-visible coherent memory for %llu-byte staging ring", (unsigned long long)cap);
-        return 0;
-    }
-    VkMemoryAllocateInfo mai;
-    memset(&mai, 0, sizeof(mai));
-    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = memType;
-    if (vkAllocateMemory(dev->device, &mai, NULL, &dev->staging.memory) != VK_SUCCESS) {
-        vkDestroyBuffer(dev->device, dev->staging.buffer, NULL);
-        dev->staging.buffer = VK_NULL_HANDLE;
-        *errOut = vkgen_dup_err("vkAllocateMemory(staging %llu bytes) failed", (unsigned long long)req.size);
-        return 0;
-    }
-    vkBindBufferMemory(dev->device, dev->staging.buffer, dev->staging.memory, 0);
-    if (vkMapMemory(dev->device, dev->staging.memory, 0, VK_WHOLE_SIZE, 0, &dev->staging.mapped) != VK_SUCCESS) {
-        vkDestroyBuffer(dev->device, dev->staging.buffer, NULL);
-        vkFreeMemory(dev->device, dev->staging.memory, NULL);
-        memset(&dev->staging, 0, sizeof(dev->staging));
-        *errOut = vkgen_dup_err("vkMapMemory(staging) failed");
-        return 0;
-    }
-    dev->staging.capacity = cap;
-    return 1;
-}
-
 int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
     if (!dev) {
-        *errOut = vkgen_dup_err("vkgen_alloc_buffer: NULL device");
+        *errOut = vkgen_dup_err("vkgen_alloc_buffer: got NULL device (expected initialized VkGenDevice*)");
         return -1;
     }
     VkDeviceSize aligned = alignUp4((VkDeviceSize)byteSize);
@@ -103,7 +45,7 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
         }
     }
     if (freeSlot < 0) {
-        *errOut = vkgen_dup_err("SSBO pool exhausted (max=%d buffers)", OBK_VK_MAX_BUFFERS);
+        *errOut = vkgen_dup_err("SSBO pool exhausted (active=%d, max=%d)", OBK_VK_MAX_BUFFERS, OBK_VK_MAX_BUFFERS);
         return -1;
     }
 
@@ -150,7 +92,7 @@ int32_t vkgen_alloc_buffer(VkGenDevice *dev, uint64_t byteSize, char **errOut) {
 
 int32_t vkgen_free_buffer(VkGenDevice *dev, int32_t bufferId, char **errOut) {
     if (!dev || bufferId < 0 || bufferId >= OBK_VK_MAX_BUFFERS || !dev->buffers[bufferId].allocated) {
-        *errOut = vkgen_dup_err("vkgen_free_buffer: invalid bufferId=%d", bufferId);
+        *errOut = vkgen_dup_err("vkgen_free_buffer: invalid bufferId=%d (expected 0..%d)", bufferId, OBK_VK_MAX_BUFFERS - 1);
         return -1;
     }
     dev->buffers[bufferId].inUse = 0;
@@ -159,7 +101,7 @@ int32_t vkgen_free_buffer(VkGenDevice *dev, int32_t bufferId, char **errOut) {
 
 int32_t vkgen_zero_buffer(VkGenDevice *dev, int32_t bufferId, uint64_t byteSize, char **errOut) {
     if (!dev || bufferId < 0 || bufferId >= OBK_VK_MAX_BUFFERS || !dev->buffers[bufferId].inUse) {
-        *errOut = vkgen_dup_err("vkgen_zero_buffer: invalid bufferId=%d", bufferId);
+        *errOut = vkgen_dup_err("vkgen_zero_buffer: invalid bufferId=%d (expected active SSBO)", bufferId);
         return -1;
     }
     VkDeviceSize sz = (byteSize == 0) ? dev->buffers[bufferId].capacity : alignUp4((VkDeviceSize)byteSize);
@@ -169,58 +111,6 @@ int32_t vkgen_zero_buffer(VkGenDevice *dev, int32_t bufferId, uint64_t byteSize,
     vkCmdFillBuffer(cmd, dev->buffers[bufferId].buffer, 0, sz, 0);
     vkgen_record_barrier2(cmd);
     return vkgen_end_wait_cmd(dev, cmd, errOut) ? 0 : -1;
-}
-
-int32_t vkgen_upload(VkGenDevice *dev, int32_t bufferId, const void *src, uint64_t byteSize, char **errOut) {
-    if (!dev || bufferId < 0 || bufferId >= OBK_VK_MAX_BUFFERS || !dev->buffers[bufferId].inUse) {
-        *errOut = vkgen_dup_err("vkgen_upload: invalid bufferId=%d", bufferId);
-        return -1;
-    }
-    if (byteSize == 0) return 0;
-    if ((VkDeviceSize)byteSize > dev->buffers[bufferId].capacity) {
-        *errOut = vkgen_dup_err("vkgen_upload: size %llu exceeds buffer %d capacity %llu",
-                                (unsigned long long)byteSize, bufferId, (unsigned long long)dev->buffers[bufferId].capacity);
-        return -1;
-    }
-    if (!vkgen_ensure_staging(dev, (VkDeviceSize)byteSize, errOut)) return -1;
-    memcpy(dev->staging.mapped, src, (size_t)byteSize);
-
-    VkCommandBuffer cmd;
-    if (!vkgen_begin_single_cmd(dev, &cmd, errOut)) return -1;
-    VkBufferCopy region;
-    region.srcOffset = 0;
-    region.dstOffset = 0;
-    region.size = (VkDeviceSize)byteSize;
-    vkCmdCopyBuffer(cmd, dev->staging.buffer, dev->buffers[bufferId].buffer, 1, &region);
-    vkgen_record_barrier2(cmd);
-    return vkgen_end_wait_cmd(dev, cmd, errOut) ? 0 : -1;
-}
-
-int32_t vkgen_download(VkGenDevice *dev, int32_t bufferId, void *dst, uint64_t byteSize, char **errOut) {
-    if (!dev || bufferId < 0 || bufferId >= OBK_VK_MAX_BUFFERS || !dev->buffers[bufferId].inUse) {
-        *errOut = vkgen_dup_err("vkgen_download: invalid bufferId=%d", bufferId);
-        return -1;
-    }
-    if (byteSize == 0) return 0;
-    if ((VkDeviceSize)byteSize > dev->buffers[bufferId].capacity) {
-        *errOut = vkgen_dup_err("vkgen_download: size %llu exceeds buffer %d capacity %llu",
-                                (unsigned long long)byteSize, bufferId, (unsigned long long)dev->buffers[bufferId].capacity);
-        return -1;
-    }
-    if (!vkgen_ensure_staging(dev, (VkDeviceSize)byteSize, errOut)) return -1;
-
-    VkCommandBuffer cmd;
-    if (!vkgen_begin_single_cmd(dev, &cmd, errOut)) return -1;
-    vkgen_record_barrier2(cmd);
-    VkBufferCopy region;
-    region.srcOffset = 0;
-    region.dstOffset = 0;
-    region.size = (VkDeviceSize)byteSize;
-    vkCmdCopyBuffer(cmd, dev->buffers[bufferId].buffer, dev->staging.buffer, 1, &region);
-    if (!vkgen_end_wait_cmd(dev, cmd, errOut)) return -1;
-
-    memcpy(dst, dev->staging.mapped, (size_t)byteSize);
-    return 0;
 }
 
 static VkDescriptorSetLayout getOrCreateSetLayout(VkGenDevice *dev, uint32_t bindingCount, char **errOut) {
@@ -256,8 +146,9 @@ static VkDescriptorSetLayout getOrCreateSetLayout(VkGenDevice *dev, uint32_t bin
 
 int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t pushConstantBytes,
                               const uint32_t *spv, size_t spvWords, char **errOut) {
-    if (!dev || !spv || spvWords == 0) {
-        *errOut = vkgen_dup_err("vkgen_create_pipeline: invalid arguments");
+    if (!dev || !spv || spvWords == 0 || pushConstantBytes > OBK_VK_MAX_PUSH_BYTES) {
+        *errOut = vkgen_dup_err("vkgen_create_pipeline: invalid args (spvWords=%zu pushBytes=%u; expected words>0 and pushBytes<=%d)",
+                                spvWords, pushConstantBytes, OBK_VK_MAX_PUSH_BYTES);
         return -1;
     }
     int slotIdx = -1;
@@ -291,7 +182,7 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
     }
     VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
     if (vkCreatePipelineLayout(dev->device, &plci, NULL, &pipeLayout) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreatePipelineLayout failed");
+        *errOut = vkgen_dup_err("vkCreatePipelineLayout(bindings=%u pushBytes=%u) failed", bindingCount, pushConstantBytes);
         return -1;
     }
 
@@ -303,7 +194,7 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev->device, &smci, NULL, &mod) != VK_SUCCESS) {
         vkDestroyPipelineLayout(dev->device, pipeLayout, NULL);
-        *errOut = vkgen_dup_err("vkCreateShaderModule failed");
+        *errOut = vkgen_dup_err("vkCreateShaderModule(words=%zu) failed", spvWords);
         return -1;
     }
 
@@ -320,7 +211,7 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
     vkDestroyShaderModule(dev->device, mod, NULL);
     if (r != VK_SUCCESS) {
         vkDestroyPipelineLayout(dev->device, pipeLayout, NULL);
-        *errOut = vkgen_dup_err("vkCreateComputePipelines failed (VkResult=%d)", (int)r);
+        *errOut = vkgen_dup_err("vkCreateComputePipelines failed (VkResult=%d; expected VK_SUCCESS=0)", (int)r);
         return -1;
     }
 
@@ -336,7 +227,8 @@ int32_t vkgen_create_pipeline(VkGenDevice *dev, uint32_t bindingCount, uint32_t 
 int32_t vkgen_submit_batch(VkGenDevice *dev, const VkGenDispatchOp *ops, int32_t opCount,
                            int32_t maxOpsPerSlice, char **errOut) {
     if (!dev || (!ops && opCount > 0) || opCount < 0) {
-        *errOut = vkgen_dup_err("vkgen_submit_batch: invalid arguments");
+        *errOut = vkgen_dup_err("vkgen_submit_batch: invalid args (dev=%p opCount=%d; expected non-NULL dev and opCount>=0)",
+                                (const void *)dev, opCount);
         return -1;
     }
     if (opCount == 0) return 0;
@@ -357,7 +249,8 @@ int32_t vkgen_submit_batch(VkGenDevice *dev, const VkGenDispatchOp *ops, int32_t
             if (op->pipelineId < 0 || op->pipelineId >= OBK_VK_MAX_PIPELINES || !dev->pipelines[op->pipelineId].active) {
                 vkEndCommandBuffer(cmd);
                 vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
-                *errOut = vkgen_dup_err("vkgen_submit_batch: invalid pipelineId=%d", op->pipelineId);
+                *errOut = vkgen_dup_err("vkgen_submit_batch: invalid pipelineId=%d (expected active slot 0..%d)",
+                                        op->pipelineId, OBK_VK_MAX_PIPELINES - 1);
                 return -1;
             }
             PipelineSlot *ps = &dev->pipelines[op->pipelineId];
@@ -388,7 +281,7 @@ int32_t vkgen_submit_batch(VkGenDevice *dev, const VkGenDispatchOp *ops, int32_t
                 if (bid < 0 || bid >= OBK_VK_MAX_BUFFERS || !dev->buffers[bid].inUse) {
                     vkEndCommandBuffer(cmd);
                     vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
-                    *errOut = vkgen_dup_err("invalid bufferId=%d at binding %d", bid, b);
+                    *errOut = vkgen_dup_err("invalid bufferId=%d at binding %d (expected active SSBO)", bid, b);
                     return -1;
                 }
                 memset(&bInfos[b], 0, sizeof(VkDescriptorBufferInfo));
@@ -411,8 +304,11 @@ int32_t vkgen_submit_batch(VkGenDevice *dev, const VkGenDispatchOp *ops, int32_t
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ps->pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ps->pipeLayout, 0, 1, &dset, 0, NULL);
             if (ps->pushBytes > 0) {
-                uint32_t bytes = (op->pushBytes < ps->pushBytes) ? ps->pushBytes : ps->pushBytes;
-                vkCmdPushConstants(cmd, ps->pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, op->pushData);
+                uint8_t paddedPush[OBK_VK_MAX_PUSH_BYTES];
+                memset(paddedPush, 0, sizeof(paddedPush));
+                uint32_t copyLen = (op->pushBytes < ps->pushBytes) ? op->pushBytes : ps->pushBytes;
+                memcpy(paddedPush, op->pushConstants, copyLen);
+                vkCmdPushConstants(cmd, ps->pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, ps->pushBytes, paddedPush);
             }
             uint32_t gx = op->groupX > 0 ? op->groupX : 1;
             uint32_t gy = op->groupY > 0 ? op->groupY : 1;

@@ -21,9 +21,10 @@ type GravityTerm struct {
 
 // ArrowGlyph describes one rendered 3D load arrow in millimeters.
 type ArrowGlyph struct {
-	AnchorMM [3]float64
-	Dir      [3]float64
-	Kind     model.LoadKind
+	AnchorMM  [3]float64
+	Dir       [3]float64
+	Magnitude float64
+	Kind      model.LoadKind
 }
 
 // AssembledLoadCase holds assembled static surface nodal forces (N), dynamic
@@ -134,27 +135,27 @@ func applySingleLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, mesh *voxel.
 	if ld.Kind == model.LoadGravity {
 		return appendGravityLoad(dst, grid, ld, densityKgM3)
 	}
-	targets, _, err := findFaceTargetNodes(grid, mesh, ld.BodyID, ld.FaceKey)
+	targets, samples, err := findFaceTargetNodes(grid, mesh, ld.BodyID, ld.FaceKey)
 	if err != nil {
 		return err
 	}
-	return dispatchSurfaceLoad(dst, grid, targets, ld, eval)
+	return dispatchSurfaceLoad(dst, grid, targets, samples, ld, eval)
 }
 
-func dispatchSurfaceLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, ld model.StructuralLoad, eval NormalEvaluator) error {
+func dispatchSurfaceLoad(dst *AssembledLoadCase, grid *voxel.BrickGrid, targets []faceNodeMatch, samples []voxel.FaceSample, ld model.StructuralLoad, eval NormalEvaluator) error {
 	switch ld.Kind {
 	case model.LoadForce:
-		applyForceLoad(dst, grid, targets, ld)
+		applyForceLoad(dst, grid, targets, samples, ld)
 	case model.LoadPressure:
-		applyPressureLoad(dst, grid, targets, ld, eval)
+		applyPressureLoad(dst, grid, targets, samples, ld, eval)
 	case model.LoadMoment:
 		applyMomentLoad(dst, grid, targets, ld)
 	case model.LoadBearing:
-		applyBearingLoad(dst, grid, targets, ld, eval)
+		applyBearingLoad(dst, grid, targets, samples, ld, eval)
 	case model.LoadRemoteForce:
 		applyRemoteForceLoad(dst, grid, targets, ld)
 	default:
-		return fmt.Errorf("bc: unknown load kind %q on %q", ld.Kind, ld.ID)
+		return fmt.Errorf("bc: unknown load kind %q on %q (expected force|pressure|moment|bearing|gravity|remoteForce)", ld.Kind, ld.ID)
 	}
 	return nil
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* mg_prolong.comp (M2-F10 #10): Trilinear prolongation from coarse error e_coarse

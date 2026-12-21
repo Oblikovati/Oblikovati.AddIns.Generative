@@ -121,7 +121,7 @@ func ComputeDomainBounds(in DomainInput) ([3]float64, [3]int, error) {
 	}
 	lo, hi, hasSeed, ok := unionActiveEnvelope(in.Meshes)
 	if !ok {
-		return [3]float64{}, [3]int{}, fmt.Errorf("voxel: DomainInput has no Preserve or StartingShape meshes")
+		return [3]float64{}, [3]int{}, fmt.Errorf("voxel: DomainInput has %d meshes with 0 Preserve/StartingShape bodies (expected >= 1 Preserve or StartingShape mesh)", len(in.Meshes))
 	}
 	pad := effectivePadding(in.PaddingMM, in.PitchMM, hasSeed || in.ExactEnvelope)
 	return padAndSizeBrickBounds(lo, hi, pad, in.PitchMM)
@@ -160,7 +160,8 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 		band = 3.0 * in.PitchMM
 	}
 	roleBVHs := buildRoleBVHs(in.Meshes)
-	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs, in.ExactEnvelope)
+	keepObs := len(in.SymmetryPlanes) > 0
+	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs, in.ExactEnvelope, keepObs)
 	return AssembleSparseGrid(origin, in.PitchMM, brickDims, candidates, in.SymmetryPlanes), nil
 }
 
@@ -171,8 +172,9 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 //	grid := voxel.AssembleSparseGrid(origin, 2.0, dims, bricks, planes)
 func AssembleSparseGrid(origin [3]float64, pitchMM float64, brickDims [3]int, classified []ClassifiedBrick, sym []model.SymmetryPlane) *BrickGrid {
 	g := newEmptyBrickGrid(origin, pitchMM, brickDims)
-	g.insertClassifiedBricks(classified)
+	g.insertClassifiedBricks(classified, len(sym) > 0)
 	g.enforceSymmetryPlanes(sym)
+	g.prunePureObstacleBricks()
 	g.linkBrickHalos()
 	g.numberActiveNodes()
 	g.buildMultigridHierarchy()
@@ -193,16 +195,21 @@ func newEmptyBrickGrid(origin [3]float64, pitchMM float64, brickDims [3]int) *Br
 	}
 }
 
-func (g *BrickGrid) insertClassifiedBricks(classified []ClassifiedBrick) {
+func (g *BrickGrid) insertClassifiedBricks(classified []ClassifiedBrick, keepObstacle bool) {
 	ordered := append([]ClassifiedBrick(nil), classified...)
 	sort.Slice(ordered, func(i, j int) bool { return compareBrickCoord(ordered[i].Coord, ordered[j].Coord) })
 	for _, cb := range ordered {
-		if !brickHasActiveVoxels(cb.Flags) {
+		active := brickHasActiveVoxels(cb.Flags)
+		if !active && (!keepObstacle || !brickHasNonVoidVoxels(cb.Flags)) {
+			continue
+		}
+		if prev := g.BrickAt(cb.Coord); prev != nil {
+			prev.Flags, prev.Phi0MM, prev.HasActive = cb.Flags, cb.Phi0MM, active
 			continue
 		}
 		idx := len(g.Bricks)
 		g.PageTable[g.pageOffset(cb.Coord)] = int32(idx)
-		g.Bricks = append(g.Bricks, Brick{Index: idx, Coord: cb.Coord, HasActive: true, Flags: cb.Flags, Phi0MM: cb.Phi0MM})
+		g.Bricks = append(g.Bricks, Brick{Index: idx, Coord: cb.Coord, HasActive: active, Flags: cb.Flags, Phi0MM: cb.Phi0MM})
 	}
 }
 

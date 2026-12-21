@@ -199,18 +199,67 @@ func TestAllFourConstraintsAndSixLoadsEquilibriumTo1e10(t *testing.T) {
 		t.Fatalf("Gravity equilibrium failed: got %v, want %v", gotGF, wantGF)
 	}
 
-	// Verify TaskPanels and 3D ClientGraphics glyphs (AddMesh + AddLines).
+	// Verify TaskPanels and theme-synced color-coded 3D ClientGraphics glyphs (AddMesh + AddLines).
 	if err := bc.ShowConstraintPanel(cli); err != nil {
 		t.Fatalf("ShowConstraintPanel: %v", err)
 	}
 	if err := bc.ShowLoadPanel(cli); err != nil {
 		t.Fatalf("ShowLoadPanel: %v", err)
 	}
-	if err := bc.RenderBoundaryGlyphs(cli, grid, lcRem); err != nil {
-		t.Fatalf("RenderBoundaryGlyphs: %v", err)
+	lcAllKinds, err := bc.AssembleLoadCase(grid, meshes, model.LoadCase{
+		ID:          "LC_GLYPHS",
+		Constraints: constraints,
+		Loads: []model.StructuralLoad{
+			{ID: "L_SMALL", Kind: model.LoadForce, BodyID: "B_LEFT", FaceKey: "F_XMAX", Magnitude: 200, Direction: types.Vector{X: 1}},
+			{ID: "L_LARGE", Kind: model.LoadForce, BodyID: "B_BORE", FaceKey: "F_TOP", Magnitude: 5000, Direction: types.Vector{Z: -1}},
+		},
+	}, 2700, eval)
+	if err != nil {
+		t.Fatalf("AssembleLoadCase(LC_GLYPHS): %v", err)
 	}
-	if len(fh.panels) != 2 || len(fh.graphics) != 3 {
-		t.Fatalf("expected 2 TaskPanels and 3 ClientGraphics groups (supports, shafts, heads), got panels=%d graphics=%d", len(fh.panels), len(fh.graphics))
+	if err := bc.RenderBoundaryGlyphsWithTheme(cli, grid, lcAllKinds, types.ThemeLight); err != nil {
+		t.Fatalf("RenderBoundaryGlyphsWithTheme: %v", err)
+	}
+	// 4 distinct color-coded constraint groups (fixed, pin, frictionless, remote) + 2 load groups (shafts, heads) = 6!
+	if len(fh.panels) != 2 || len(fh.graphics) != 6 {
+		t.Fatalf("expected 2 TaskPanels and 6 ClientGraphics groups (4 support kinds + shafts + heads), got panels=%d graphics=%d", len(fh.panels), len(fh.graphics))
+	}
+
+	// Verify unlocked Remote Constraint (LockRotations == false) enforces exact <=3-DOF rigid-rotation
+	// kinematic coupling u_i = theta_R x (x_i - x_R), preventing uncoupled tangential face stretching!
+	remOnly, err := bc.AssembleConstraints(grid, meshes, []model.StructuralConstraint{
+		{ID: "C_REM_PIN", Kind: model.ConstraintRemote, BodyID: "B_LEFT", FaceKey: "F_XMIN",
+			RemotePointMM: types.Vector{X: -12, Y: 8, Z: 8}, LockRotations: &fFalse},
+	}, nil)
+	if err != nil || len(remOnly.CoupledGroups) != 1 {
+		t.Fatalf("expected 1 CoupledGroup for unlocked Remote Constraint, got err=%v groups=%d", err, len(remOnly.CoupledGroups))
+	}
+	// Feed an arbitrary non-rigid stretching displacement field across the coupled face nodes,
+	// project via ApplyVectorProjection, and verify pairwise linearized strain (x_i - x_j) . (u_i - u_j) == 0!
+	trial := make([]float64, len(grid.NodeCoords)*3)
+	for i, nid := range remOnly.CoupledGroups[0].Nodes {
+		pt := grid.NodeCoords[nid]
+		trial[3*int(nid)+0] = 0.7*pt[1] - 0.3*pt[2] + float64(i)*0.11
+		trial[3*int(nid)+1] = 1.9*pt[1] + 0.5*pt[2]*pt[2] // radial/tangential stretch!
+		trial[3*int(nid)+2] = -1.4*pt[2] + 0.2*pt[1]
+	}
+	remOnly.ApplyVectorProjection(trial)
+	coupledNodes := remOnly.CoupledGroups[0].Nodes
+	for i := range coupledNodes {
+		ni := coupledNodes[i]
+		xi := grid.NodeCoords[ni]
+		ui := [3]float64{trial[3*int(ni)], trial[3*int(ni)+1], trial[3*int(ni)+2]}
+		for j := i + 1; j < len(coupledNodes); j++ {
+			nj := coupledNodes[j]
+			xj := grid.NodeCoords[nj]
+			uj := [3]float64{trial[3*int(nj)], trial[3*int(nj)+1], trial[3*int(nj)+2]}
+			dx := [3]float64{xi[0] - xj[0], xi[1] - xj[1], xi[2] - xj[2]}
+			du := [3]float64{ui[0] - uj[0], ui[1] - uj[1], ui[2] - uj[2]}
+			stretch := math.Abs(dx[0]*du[0] + dx[1]*du[1] + dx[2]*du[2])
+			if stretch > 1e-10 {
+				t.Fatalf("unlocked Remote Constraint allowed face stretch %e between nodes %d and %d", stretch, ni, nj)
+			}
+		}
 	}
 }
 

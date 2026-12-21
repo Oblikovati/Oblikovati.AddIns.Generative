@@ -246,15 +246,29 @@ type ManufacturingSpec struct {
 	SetupDirections []types.UnitVector  `json:"setupDirections,omitempty"`
 }
 
+// OrthotropicProps defines directional engineering constants (MPa) for AnisotropicElastic materials (#9).
+type OrthotropicProps struct {
+	ExMPa  float64 `json:"exMpa"`
+	EyMPa  float64 `json:"eyMpa"`
+	EzMPa  float64 `json:"ezMpa"`
+	NuXY   float64 `json:"nuXy"`
+	NuYZ   float64 `json:"nuYz"`
+	NuXZ   float64 `json:"nuXz"`
+	GxyMPa float64 `json:"gxyMpa"`
+	GyzMPa float64 `json:"gyzMpa"`
+	GxzMPa float64 `json:"gxzMpa"`
+}
+
 // MaterialCandidate describes one candidate engineering material for Pareto exploration.
 type MaterialCandidate struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	YoungsMPa    float64 `json:"youngsMPa"`
-	Poisson      float64 `json:"poisson"`
-	DensityKgM3  float64 `json:"densityKgM3"`
-	YieldMPa     float64 `json:"yieldMPa"`
-	CostPerKgUSD float64 `json:"costPerKgUsd,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	YoungsMPa    float64           `json:"youngsMPa"`
+	Poisson      float64           `json:"poisson"`
+	DensityKgM3  float64           `json:"densityKgM3"`
+	YieldMPa     float64           `json:"yieldMPa"`
+	CostPerKgUSD float64           `json:"costPerKgUsd,omitempty"`
+	Orthotropic  *OrthotropicProps `json:"orthotropic,omitempty"`
 }
 
 // Study represents one complete Generative Design study configuration.

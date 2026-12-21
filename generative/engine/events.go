@@ -153,9 +153,9 @@ func (e *Engine) executeConditionsOrNavCommand(cmdID string) error {
 
 func (e *Engine) startRolePick(role model.BodyRole) error {
 	e.mu.Lock()
-	e.draft.role = role
-	e.draft.bodyKey = ""
-	e.draft.faceKeys = nil
+	e.drafts.target.role = role
+	e.drafts.target.bodyKey = ""
+	e.drafts.target.faceKeys = nil
 	e.mu.Unlock()
 	return space.BeginRolePick(e.client, role)
 }
@@ -166,9 +166,9 @@ func (e *Engine) onViewportPicked(raw []byte) {
 		return
 	}
 	e.mu.Lock()
-	e.draft.bodyKey = ev.BodyKey
+	e.drafts.target.bodyKey = ev.BodyKey
 	if ev.FaceKey != "" {
-		e.draft.faceKeys = []string{ev.FaceKey}
+		e.drafts.target.faceKeys = []string{ev.FaceKey}
 	}
 	e.mu.Unlock()
 }
@@ -179,12 +179,18 @@ func (e *Engine) onPanelReferencesChanged(raw []byte) {
 		return
 	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if ev.ControlId == space.CtrlSymmetryRef {
-		e.draft.symRef = ev.Refs[0]
-	} else {
-		e.draft.bodyKey = ev.Refs[0]
+		e.drafts.symmetry.ref = ev.Refs[0]
+		return
 	}
-	e.mu.Unlock()
+	bodyKey, faces := parseEntityReferences(ev.Refs)
+	if bodyKey != "" {
+		e.drafts.target.bodyKey = bodyKey
+	}
+	if len(faces) > 0 {
+		e.drafts.target.faceKeys = faces
+	}
 }
 
 func (e *Engine) onTaskPanelClosed(raw []byte) {
@@ -201,29 +207,30 @@ func (e *Engine) onTaskPanelClosed(raw []byte) {
 
 func (e *Engine) applyAcceptedTaskPanel(panelID string) {
 	e.mu.Lock()
-	draft := e.draft
+	drafts := e.drafts
+	lcID := e.activeLoadCaseID
 	st := e.studies.ActiveStudy()
 	e.mu.Unlock()
 	switch panelID {
 	case space.TaskAssignRoleID:
-		e.applyRoleDraft(st, draft)
+		e.applyRoleDraft(st, drafts.target)
 	case space.TaskObstacleOffsetID:
-		e.applyOffsetDraft(st, draft)
+		e.applyOffsetDraft(st, drafts.target)
 	case space.TaskSimplifyID:
-		e.applySimplifyDraft(draft)
+		e.applySimplifyDraft(drafts.target)
 	default:
-		e.applySymmetryOrBCDraft(panelID, st, draft)
+		e.applySymmetryOrBCDraft(panelID, st, lcID, drafts)
 	}
 }
 
-func (e *Engine) applySymmetryOrBCDraft(panelID string, st *model.Study, draft prepDraft) {
+func (e *Engine) applySymmetryOrBCDraft(panelID string, st *model.Study, lcID string, drafts panelDrafts) {
 	switch panelID {
 	case space.TaskSymmetryID:
-		e.applySymmetryDraft(st, draft)
+		e.applySymmetryDraft(st, drafts.symmetry)
 	case bc.TaskConstraintID:
-		e.applyConstraintDraft(st, draft)
+		e.applyConstraintDraft(st, lcID, drafts.target, drafts.constraint)
 	case bc.TaskLoadID:
-		e.applyLoadDraft(st, draft)
+		e.applyLoadDraft(st, lcID, drafts.target, drafts.load)
 	}
 }
 
@@ -237,10 +244,10 @@ func (e *Engine) resolveBodyTarget(key string) (space.BodyTarget, []string, erro
 			return space.BodyTarget{Key: b.Key, Name: b.Name, Index: i}, b.FaceKeys, nil
 		}
 	}
-	return space.BodyTarget{}, nil, fmt.Errorf("generative: body key %q not found in host document", key)
+	return space.BodyTarget{}, nil, fmt.Errorf("generative: body key %q not found in host document (expected live BodyInfo.Key)", key)
 }
 
-func (e *Engine) applyRoleDraft(st *model.Study, draft prepDraft) {
+func (e *Engine) applyRoleDraft(st *model.Study, draft targetDraft) {
 	if draft.bodyKey == "" || draft.role == "" {
 		return
 	}
@@ -258,7 +265,7 @@ func (e *Engine) applyRoleDraft(st *model.Study, draft prepDraft) {
 	_ = e.refreshPreviewIfActive()
 }
 
-func (e *Engine) applyOffsetDraft(st *model.Study, draft prepDraft) {
+func (e *Engine) applyOffsetDraft(st *model.Study, draft targetDraft) {
 	if draft.bodyKey == "" {
 		return
 	}
@@ -276,9 +283,11 @@ func (e *Engine) applyOffsetDraft(st *model.Study, draft prepDraft) {
 		return
 	}
 	e.persistStudies()
+	_ = e.syncWorkbench()
+	_ = e.refreshPreviewIfActive()
 }
 
-func (e *Engine) applySimplifyDraft(draft prepDraft) {
+func (e *Engine) applySimplifyDraft(draft targetDraft) {
 	if draft.bodyKey == "" {
 		return
 	}
@@ -294,19 +303,20 @@ func (e *Engine) applySimplifyDraft(draft prepDraft) {
 	}
 }
 
-func (e *Engine) applySymmetryDraft(st *model.Study, draft prepDraft) {
+func (e *Engine) applySymmetryDraft(st *model.Study, draft symmetryDraft) {
 	var err error
-	if draft.symKind == model.SymmetryCyclic {
+	if draft.kind == model.SymmetryCyclic {
 		err = space.AddCyclicSymmetry(st, "CYC_AXIS", "Cyclic Axis", types.Vector{Z: 1}, draft.cyclicOrder)
-	} else if draft.symRef != "" {
-		err = space.AddWorkPlaneSymmetry(e.client, st, draft.symRef)
+	} else if draft.ref != "" {
+		err = space.AddWorkPlaneSymmetry(e.client, st, draft.ref)
 	}
 	if err != nil {
-		e.logger.Error("generative: apply symmetry failed", "kind", draft.symKind, "err", err)
+		e.logger.Error("generative: apply symmetry failed", "kind", draft.kind, "err", err)
 		return
 	}
 	e.persistStudies()
 	_ = e.syncWorkbench()
+	_ = e.refreshPreviewIfActive()
 }
 
 func (e *Engine) onPanelValueChanged(raw []byte) {
@@ -335,7 +345,7 @@ func (e *Engine) handleStringPanelControl(ev wire.PanelValueChangedEvent) bool {
 		e.setStudyResolution(ev.Value)
 	case space.CtrlSymmetryKind:
 		e.mu.Lock()
-		e.draft.symKind = model.SymmetryKind(ev.Value)
+		e.drafts.symmetry.kind = model.SymmetryKind(ev.Value)
 		e.mu.Unlock()
 	default:
 		return e.handleBCPanelStringControl(ev)
@@ -374,9 +384,9 @@ func (e *Engine) applyDraftNumericEdit(ctrlID string, val float64) bool {
 	defer e.mu.Unlock()
 	switch ctrlID {
 	case space.CtrlOffsetMM:
-		e.draft.offsetMM = val
+		e.drafts.target.offsetMM = val
 	case space.CtrlSymmetryOrder:
-		e.draft.cyclicOrder = int(val)
+		e.drafts.symmetry.cyclicOrder = int(val)
 	default:
 		return e.applyBCDraftNumericEdit(ctrlID, val)
 	}
@@ -392,15 +402,25 @@ func (e *Engine) onBrowserNode(raw []byte) {
 	if !ok {
 		return
 	}
-	if ref.Kind == ui.NodeStudy {
-		e.mu.Lock()
-		e.studies.ActiveStudyID = ref.StudyID
-		e.mu.Unlock()
-		_ = e.syncWorkbench()
+	switch ref.Kind {
+	case ui.NodeStudy:
+		e.selectStudyAndCase(ref.StudyID, "")
+	case ui.NodeLoadCase:
+		e.selectStudyAndCase(ref.StudyID, ref.EntityID)
+		e.refreshBoundaryGlyphs()
+	case ui.NodeBody:
+		if ref.EntityID != "" {
+			_ = ui.HighlightDiagnosticEntity(e.client, ref.EntityID)
+		}
 	}
-	if ref.Kind == ui.NodeBody && ref.EntityID != "" {
-		_ = ui.HighlightDiagnosticEntity(e.client, ref.EntityID)
-	}
+}
+
+func (e *Engine) selectStudyAndCase(studyID, loadCaseID string) {
+	e.mu.Lock()
+	e.studies.ActiveStudyID = studyID
+	e.activeLoadCaseID = loadCaseID
+	e.mu.Unlock()
+	_ = e.syncWorkbench()
 }
 
 func (e *Engine) onThemeChanged(raw []byte) {
@@ -408,14 +428,19 @@ func (e *Engine) onThemeChanged(raw []byte) {
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		return
 	}
+	e.mu.Lock()
+	e.themeKind = types.ThemeKind(ev.Theme.Kind)
+	e.mu.Unlock()
 	if err := space.RefreshRoleOverlays(e.client, e.activeStudy()); err != nil {
 		e.logger.Warn("generative: refresh overlays on theme change failed", "theme", ev.Theme.Name, "err", err)
 	}
+	e.refreshBoundaryGlyphs()
 }
 
 func (e *Engine) addStudyAndSync() error {
 	e.mu.Lock()
 	e.studies.AddStudy("")
+	e.activeLoadCaseID = ""
 	e.mu.Unlock()
 	e.persistStudies()
 	return e.syncWorkbench()
@@ -424,6 +449,7 @@ func (e *Engine) addStudyAndSync() error {
 func (e *Engine) cloneActiveStudy() error {
 	e.mu.Lock()
 	_, err := e.studies.CloneActiveStudy()
+	e.activeLoadCaseID = ""
 	e.mu.Unlock()
 	if err != nil {
 		return err
@@ -445,6 +471,7 @@ func (e *Engine) toggleLivePreviewer() error {
 	e.previewActive = !e.previewActive
 	active := e.previewActive
 	e.mu.Unlock()
+	_, _ = e.client.Commands().SetState(wire.SetCommandStateArgs{ID: ui.CmdPreviewer, Active: active})
 	if !active {
 		return e.client.Graphics().Delete(preview.PreviewGraphicsID)
 	}
@@ -453,13 +480,14 @@ func (e *Engine) toggleLivePreviewer() error {
 
 func (e *Engine) refreshPreviewIfActive() error {
 	e.mu.Lock()
-	active := e.previewActive
-	st := e.studies.ActiveStudy()
+	active, theme, st := e.previewActive, e.themeKind, e.studies.ActiveStudy()
 	e.mu.Unlock()
 	if !active || st == nil {
 		return nil
 	}
-	res, err := preview.RunAndStreamToHost(e.client, st, preview.DefaultConfig())
+	cfg := preview.DefaultConfig()
+	cfg.Theme, cfg.Backend, cfg.Logger = theme, e.backend, e.logger
+	res, err := preview.RunAndStreamToHost(e.client, st, cfg)
 	if err != nil {
 		e.logger.Warn("generative: live previewer skipped", "err", err)
 		return err

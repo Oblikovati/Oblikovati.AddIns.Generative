@@ -134,6 +134,36 @@ func TestGPUMGCGMatchesFloat64CPUOracleWithin1e4(t *testing.T) {
 	if math.IsNaN(rhoErr) || rhoErr > 2e-3 || math.IsNaN(simpCompErr) || simpCompErr > 2e-3 {
 		t.Fatalf("GPU SIMP diverged from CPU oracle: rhoErr=%e compErr=%e", rhoErr, simpCompErr)
 	}
+
+	// Verify CPU vs GPU MGCG parity on unlocked Remote Constraint (LockRotations == false, remote_couple.comp)!
+	fFalse := false
+	lcRemote, err := bc.AssembleLoadCase(grid, meshes, model.LoadCase{
+		ID: "LC_REMOTE_COUPLED",
+		Constraints: []model.StructuralConstraint{
+			{ID: "CF_ROOT", Kind: model.ConstraintFixed, BodyID: "P_L", FaceKey: "F_XMIN"},
+			{ID: "CR_LUG", Kind: model.ConstraintRemote, BodyID: "P_R", FaceKey: "F_XMAX",
+				RemotePointMM: types.Vector{X: 44, Y: 8, Z: 8}, LockRotations: &fFalse},
+		},
+		Loads: []model.StructuralLoad{
+			{ID: "LM_LUG", Kind: model.LoadMoment, BodyID: "P_R", FaceKey: "F_XMAX", Magnitude: 15000, Direction: types.Vector{Y: 1}},
+		},
+	}, 2700, nil)
+	if err != nil {
+		t.Fatalf("AssembleLoadCase(LC_REMOTE_COUPLED): %v", err)
+	}
+	uRemCPU, cpuRemStats, err := cpu.SolveElasticity(grid, k0, moduli, lcRemote.Constraints, lcRemote.StaticForcesN, cpuCfg)
+	if err != nil {
+		t.Fatalf("cpu.SolveElasticity(remote coupled): %v", err)
+	}
+	uRemGPU, gpuRemStats, err := dev.SolveElasticityMGCG(grid, k0, moduli, lcRemote.Constraints, lcRemote.StaticForcesN, gpuCfg)
+	if err != nil {
+		t.Fatalf("dev.SolveElasticityMGCG(remote coupled): %v", err)
+	}
+	t.Logf("Remote coupled stats: CPU=%+v, GPU=%+v, valErrs=%d", cpuRemStats, gpuRemStats, dev.ValidationErrors())
+	if remErr := relL2Error(uRemGPU, uRemCPU); math.IsNaN(remErr) || remErr >= 1e-4 {
+		t.Fatalf("unlocked Remote Constraint GPU vs CPU relL2=%e >= 1e-4", remErr)
+	}
+
 	if errs := dev.ValidationErrors(); errs != 0 {
 		t.Fatalf("Khronos validation errors=%d, want 0", errs)
 	}

@@ -80,9 +80,20 @@ type ConstraintNode struct {
 	Projector Mat3
 }
 
-// ConstraintSet holds per-node 3x3 orthogonal projectors P_i for all nodes in a BrickGrid.
+// CoupledGroup constrains a set of face nodes to an exact orthonormal subspace
+// (such as the <= 3-DOF rigid-rotation subspace {theta_R x (x_i - x_R)} of an
+// unlocked Remote Constraint; #8).
+type CoupledGroup struct {
+	Nodes []int32
+	Basis [][][3]float64
+}
+
+// ConstraintSet holds per-node 3x3 orthogonal projectors P_i and any multi-node
+// CoupledGroups for all active nodes in a BrickGrid.
 type ConstraintSet struct {
 	Projectors       []Mat3
+	DiagProjectors   []Mat3
+	CoupledGroups    []CoupledGroup
 	ConstrainedNodes []ConstraintNode
 }
 
@@ -94,17 +105,68 @@ func (cs *ConstraintSet) ApplyProjector(nodeID int, v [3]float64) [3]float64 {
 	return mulMat3Vec(p, v)
 }
 
+// ApplyVectorProjection projects a full 3N nodal vector in-place onto the feasible
+// displacement subspace across both per-node projectors and coupled remote groups (#8).
+//
+//	cs.ApplyVectorProjection(vec)
+func (cs *ConstraintSet) ApplyVectorProjection(v []float64) {
+	for nid, p := range cs.Projectors {
+		if p == IdentityMat3 {
+			continue
+		}
+		b := 3 * nid
+		out := mulMat3Vec(p, [3]float64{v[b], v[b+1], v[b+2]})
+		v[b], v[b+1], v[b+2] = out[0], out[1], out[2]
+	}
+	ApplyCoupledGroupsInPlace(cs.CoupledGroups, v)
+}
+
+// ApplyCoupledGroupsInPlace projects coupled face DOFs in v onto each group's orthonormal basis.
+//
+//	bc.ApplyCoupledGroupsInPlace(cset.CoupledGroups, vec)
+func ApplyCoupledGroupsInPlace(groups []CoupledGroup, v []float64) {
+	for _, g := range groups {
+		projectOneCoupledGroup(g, v)
+	}
+}
+
+func projectOneCoupledGroup(g CoupledGroup, v []float64) {
+	coeffs := coupledModeCoeffs(g, v)
+	for _, nid := range g.Nodes {
+		b := 3 * int(nid)
+		v[b], v[b+1], v[b+2] = 0, 0, 0
+	}
+	for k, mode := range g.Basis {
+		for i, nid := range g.Nodes {
+			b := 3 * int(nid)
+			v[b], v[b+1], v[b+2] = v[b]+coeffs[k]*mode[i][0], v[b+1]+coeffs[k]*mode[i][1], v[b+2]+coeffs[k]*mode[i][2]
+		}
+	}
+}
+
+func coupledModeCoeffs(g CoupledGroup, v []float64) [3]float64 {
+	var coeffs [3]float64
+	for k, mode := range g.Basis {
+		for i, nid := range g.Nodes {
+			b := 3 * int(nid)
+			coeffs[k] += mode[i][0]*v[b] + mode[i][1]*v[b+1] + mode[i][2]*v[b+2]
+		}
+	}
+	return coeffs
+}
+
 // AssembleConstraints builds per-node 3x3 orthogonal projection operators P_i
-// across all constraints in lc (#8).
+// and coupled kinematic groups across all constraints in specs (#8).
 //
 //	cset, err := bc.AssembleConstraints(grid, meshes, loadCase.Constraints, nil)
 func AssembleConstraints(grid *voxel.BrickGrid, meshes map[string]*voxel.WeldedMesh, specs []model.StructuralConstraint, eval NormalEvaluator) (*ConstraintSet, error) {
 	if grid == nil {
-		return nil, fmt.Errorf("bc: AssembleConstraints got nil BrickGrid")
+		return nil, fmt.Errorf("bc: AssembleConstraints got grid=nil (expected non-nil *voxel.BrickGrid)")
 	}
-	cs := &ConstraintSet{Projectors: make([]Mat3, len(grid.NodeCoords))}
-	for i := range cs.Projectors {
-		cs.Projectors[i] = IdentityMat3
+	n := len(grid.NodeCoords)
+	cs := &ConstraintSet{Projectors: make([]Mat3, n), DiagProjectors: make([]Mat3, n)}
+	for i := range n {
+		cs.Projectors[i], cs.DiagProjectors[i] = IdentityMat3, IdentityMat3
 	}
 	for _, sc := range specs {
 		if err := applySingleConstraint(cs, grid, meshes[sc.BodyID], sc, eval); err != nil {
@@ -134,21 +196,23 @@ func applySingleConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, mesh *voxel
 	return nil
 }
 
+func setNodeProjector(cs *ConstraintSet, nid int32, kind model.ConstraintKind, p Mat3) {
+	composed := ComposeOrthogonalProjectors(cs.Projectors[nid], p)
+	cs.Projectors[nid] = composed
+	cs.DiagProjectors[nid] = ComposeOrthogonalProjectors(cs.DiagProjectors[nid], p)
+	cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: nid, Kind: kind, Projector: composed})
+}
+
 func lockNodesWithProjector(cs *ConstraintSet, targets []faceNodeMatch, kind model.ConstraintKind, proj Mat3) {
 	for _, t := range targets {
-		composed := composeOrthogonalProjectors(cs.Projectors[t.nodeID], proj)
-		cs.Projectors[t.nodeID] = composed
-		cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: t.nodeID, Kind: kind, Projector: composed})
+		setNodeProjector(cs, t.nodeID, kind, proj)
 	}
 }
 
 func applyFrictionlessProjectors(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch, eval NormalEvaluator) {
 	normals := resolveTargetNormals(grid, sc.BodyID, sc.FaceKey, targets, eval)
 	for i, t := range targets {
-		p := subtractRank1Projector(IdentityMat3, normals[i])
-		composed := composeOrthogonalProjectors(cs.Projectors[t.nodeID], p)
-		cs.Projectors[t.nodeID] = composed
-		cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: t.nodeID, Kind: sc.Kind, Projector: composed})
+		setNodeProjector(cs, t.nodeID, sc.Kind, subtractRank1Projector(IdentityMat3, normals[i]))
 	}
 }
 
@@ -158,10 +222,7 @@ func applyPinProjectors(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.Struc
 	for _, t := range targets {
 		pt := grid.NodeCoords[t.nodeID]
 		er, et, ez := cylindricalFrame(pt, axisOrig, axisDir, t.normal)
-		p := buildPinProjector(er, et, ez, lockRad, lockAx, lockTan)
-		composed := composeOrthogonalProjectors(cs.Projectors[t.nodeID], p)
-		cs.Projectors[t.nodeID] = composed
-		cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: t.nodeID, Kind: sc.Kind, Projector: composed})
+		setNodeProjector(cs, t.nodeID, sc.Kind, buildPinProjector(er, et, ez, lockRad, lockAx, lockTan))
 	}
 }
 
@@ -182,20 +243,15 @@ func buildPinProjector(er, et, ez [3]float64, lockRad, lockAx, lockTan bool) Mat
 func applyRemoteConstraint(cs *ConstraintSet, grid *voxel.BrickGrid, sc model.StructuralConstraint, targets []faceNodeMatch) {
 	lockRot := sc.LockRotations == nil || *sc.LockRotations
 	if lockRot {
-		// Locked remote reference point (u_R = 0, theta_R = 0) rigidifies u_i = 0.
 		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
 		return
 	}
-	// Pin-remote (u_R = 0, theta_R free): u_i = theta_R x (x_i - x_R) => radial arm locked!
 	xr := [3]float64{sc.RemotePointMM.X, sc.RemotePointMM.Y, sc.RemotePointMM.Z}
-	for _, t := range targets {
-		arm := subVec(grid.NodeCoords[t.nodeID], xr)
-		p := IdentityMat3
-		if norm3(arm) > 1e-9 {
-			p = subtractRank1Projector(p, normalize3(arm))
-		}
-		composed := composeOrthogonalProjectors(cs.Projectors[t.nodeID], p)
-		cs.Projectors[t.nodeID] = composed
-		cs.ConstrainedNodes = append(cs.ConstrainedNodes, ConstraintNode{NodeID: t.nodeID, Kind: sc.Kind, Projector: composed})
+	nodes, rawCols := buildRemoteRotationColumns(cs, grid, targets, xr, sc.Kind)
+	basis := orthonormalizeCoupledBasis(rawCols)
+	if len(basis) == 0 {
+		lockNodesWithProjector(cs, targets, sc.Kind, ZeroMat3)
+		return
 	}
+	cs.CoupledGroups = append(cs.CoupledGroups, CoupledGroup{Nodes: nodes, Basis: basis})
 }

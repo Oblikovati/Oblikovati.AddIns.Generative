@@ -4,13 +4,17 @@ package preview
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"time"
 
 	"oblikovati.org/api/client"
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/solver"
 	"oblikovati.org/generative/generative/solver/cpu"
 	"oblikovati.org/generative/generative/voxel"
 )
@@ -26,29 +30,16 @@ const (
 
 var previewColorRGBA = []float32{0.20, 0.82, 0.74, 0.88}
 
-// Accelerator runs fast GPU voxelization and GPU MGCG-SIMP steps when a Vulkan 1.3
-// device is available, falling back seamlessly to pure-Go CPU when nil (#10).
-type Accelerator interface {
-	IsHardwareGPU() bool
-	Voxelize(in voxel.DomainInput) (*voxel.BrickGrid, error)
-	RunSIMP(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error)
-}
-
-var registeredAccel func() (Accelerator, func(), error)
-
-// RegisterAccelerator wires the optional cgo Vulkan 1.3 previewer accelerator.
-//
-//	preview.RegisterAccelerator(openVulkanPreviewer)
-func RegisterAccelerator(openFn func() (Accelerator, func(), error)) {
-	registeredAccel = openFn
-}
-
-// Config customizes the Live 3D Previewer execution.
+// Config customizes the Live 3D Previewer execution and accepts an optional
+// injected solver.Backend and structured logger (#6, #10).
 type Config struct {
 	Steps         int
 	TargetVolFrac float64
 	IsoLevel      float64
 	MaxAxisVoxels int
+	Theme         types.ThemeKind
+	Backend       solver.Backend
+	Logger        *slog.Logger
 }
 
 // DefaultConfig returns the <1.5 s 15-step 64^3 Live 3D Previewer configuration (#10).
@@ -60,6 +51,7 @@ func DefaultConfig() Config {
 		TargetVolFrac: 0.38,
 		IsoLevel:      0.22,
 		MaxAxisVoxels: MaxCoarseAxisVoxels,
+		Theme:         types.ThemeDark,
 	}
 }
 
@@ -80,14 +72,14 @@ type Result struct {
 func RunFromMeshes(study *model.Study, meshes []*voxel.WeldedMesh, eval bc.NormalEvaluator, cfg Config) (*Result, error) {
 	t0 := time.Now()
 	if study == nil || len(study.Materials) == 0 {
-		return nil, fmt.Errorf("preview: study requires >= 1 candidate material")
+		return nil, fmt.Errorf("preview: study=%v requires >= 1 candidate material (got 0)", study != nil)
 	}
 	pitch, err := chooseCoarsePitch(meshes, max(cfg.MaxAxisVoxels, 16))
 	if err != nil {
 		return nil, err
 	}
 	domIn := voxel.DomainInput{Meshes: meshes, PitchMM: pitch, SymmetryPlanes: study.DesignSpace.SymmetryPlanes}
-	grid, simpRes, usedGPU, hwGPU, err := runAccelOrCPU(study, domIn, meshes, eval, cfg)
+	grid, simpRes, usedGPU, hwGPU, err := runWithBackend(study, domIn, meshes, eval, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -101,15 +93,16 @@ func RunFromMeshes(study *model.Study, meshes []*voxel.WeldedMesh, eval bc.Norma
 }
 
 // RunAndStreamToHost fetches welded meshes for all assigned study bodies from the
-// Oblikovati host, runs the <1.5 s 15-step 64^3 Live 3D Previewer, renders BC
-// glyphs, and streams the Marching-Cubes mesh via ClientGraphics.AddMesh (#10).
+// Oblikovati host (including inflated ObstacleOffset envelopes), runs the <1.5 s
+// 15-step 64^3 Live 3D Previewer, renders theme-calibrated BC glyphs, and streams
+// the Marching-Cubes mesh via ClientGraphics.AddMesh (#10).
 //
 //	res, err := preview.RunAndStreamToHost(cli, study, preview.DefaultConfig())
 func RunAndStreamToHost(c *client.Client, study *model.Study, cfg Config) (*Result, error) {
 	if c == nil || study == nil {
-		return nil, fmt.Errorf("preview: RunAndStreamToHost got client=%v study=%v (expected non-nil)", c != nil, study != nil)
+		return nil, fmt.Errorf("preview: RunAndStreamToHost got client=%v study=%v (expected both non-nil)", c != nil, study != nil)
 	}
-	meshes, err := fetchAssignedBodyMeshes(c, study)
+	meshes, err := FetchAssignedBodyMeshes(c, study)
 	if err != nil {
 		return nil, err
 	}
@@ -120,14 +113,18 @@ func RunAndStreamToHost(c *client.Client, study *model.Study, cfg Config) (*Resu
 	if _, err := c.Graphics().AddMesh(PreviewGraphicsID, res.Surface.CoordsCM, res.Surface.Indices, previewColorRGBA); err != nil {
 		return nil, fmt.Errorf("preview: stream mesh to ClientGraphics.AddMesh: %w", err)
 	}
-	meshMap := indexMeshesByKey(meshes)
+	meshMap := IndexMeshesByKey(meshes)
 	if cases, bcErr := bc.AssembleAllLoadCases(res.Grid, meshMap, study, study.Materials[0], nil); bcErr == nil && len(cases) > 0 {
-		_ = bc.RenderBoundaryGlyphs(c, res.Grid, cases[0])
+		_ = bc.RenderBoundaryGlyphsWithTheme(c, res.Grid, cases[0], cfg.Theme)
 	}
 	return res, nil
 }
 
-func fetchAssignedBodyMeshes(c *client.Client, study *model.Study) ([]*voxel.WeldedMesh, error) {
+// FetchAssignedBodyMeshes extracts welded meshes for all Preserve, Obstacle (inflated
+// by ObstacleOffset when > 0), and StartingShape bodies assigned in study.
+//
+//	meshes, err := preview.FetchAssignedBodyMeshes(cli, study)
+func FetchAssignedBodyMeshes(c *client.Client, study *model.Study) ([]*voxel.WeldedMesh, error) {
 	list, err := c.Body().List()
 	if err != nil {
 		return nil, fmt.Errorf("preview: list host bodies: %w", err)
@@ -135,14 +132,16 @@ func fetchAssignedBodyMeshes(c *client.Client, study *model.Study) ([]*voxel.Wel
 	byKey := mapBodyIndices(list.Bodies)
 	var meshes []*voxel.WeldedMesh
 	for _, ba := range study.DesignSpace.Bodies {
-		if wm, err := extractPreviewRoleMesh(c, list.Bodies, byKey, ba); err != nil {
+		wm, err := extractPreviewRoleMesh(c, list.Bodies, byKey, ba)
+		if err != nil {
 			return nil, err
-		} else if wm != nil {
+		}
+		if wm != nil {
 			meshes = append(meshes, wm)
 		}
 	}
 	if len(meshes) == 0 {
-		return nil, fmt.Errorf("preview: study %q has 0 extractable Preserve/StartingShape/Obstacle bodies", study.ID)
+		return nil, fmt.Errorf("preview: study %q has 0 extractable Preserve/StartingShape/Obstacle bodies (expected >= 1)", study.ID)
 	}
 	return meshes, nil
 }
@@ -160,7 +159,14 @@ func extractPreviewRoleMesh(c *client.Client, bodies []wire.BodyInfo, byKey map[
 	if !ok || (ba.Role != model.RolePreserve && ba.Role != model.RoleObstacle && ba.Role != model.RoleStartingShape) {
 		return nil, nil
 	}
-	return voxel.ExtractBodyMesh(c, bodies[idx], idx, ba.Role, 0.5)
+	wm, err := voxel.ExtractBodyMesh(c, bodies[idx], idx, ba.Role, 0.5)
+	if err != nil || wm == nil {
+		return wm, err
+	}
+	if ba.Role == model.RoleObstacle && ba.ObstacleOffset > 0 {
+		wm = voxel.InflateMeshOutward(wm, ba.ObstacleOffset)
+	}
+	return wm, nil
 }
 
 func chooseCoarsePitch(meshes []*voxel.WeldedMesh, maxVoxels int) (float64, error) {
@@ -179,57 +185,58 @@ func chooseCoarsePitch(meshes []*voxel.WeldedMesh, maxVoxels int) (float64, erro
 		}
 	}
 	if !ok {
-		return 0, fmt.Errorf("preview: study has no Preserve or StartingShape geometry")
+		return 0, fmt.Errorf("preview: %d meshes contain 0 Preserve or StartingShape bodies (expected >= 1)", len(meshes))
 	}
 	maxSpan := max(hi[0]-lo[0], max(hi[1]-lo[1], hi[2]-lo[2]))
-	// Round bricks up to <= maxVoxels (e.g. 64 voxels = 8 bricks across longest span).
 	targetVoxels := float64(min(maxVoxels, MaxCoarseAxisVoxels) - 4)
 	return max(maxSpan/max(targetVoxels, 8.0), 0.25), nil
 }
 
-func runAccelOrCPU(study *model.Study, domIn voxel.DomainInput, meshes []*voxel.WeldedMesh, eval bc.NormalEvaluator, cfg Config) (*voxel.BrickGrid, *cpu.SIMPResult, bool, bool, error) {
+func resolveBackendAndLogger(cfg Config) (solver.Backend, func(), *slog.Logger) {
+	log := cfg.Logger
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
+	if cfg.Backend != nil {
+		return cfg.Backend, func() {}, log
+	}
+	b := solver.SelectBackend(nil)
+	if info := b.Info(); info.FallbackReason != "" {
+		log.Info("preview: selected CPU solver backend", "reason", info.FallbackReason)
+	}
+	return b, func() { _ = b.Close() }, log
+}
+
+func runWithBackend(study *model.Study, domIn voxel.DomainInput, meshes []*voxel.WeldedMesh, eval bc.NormalEvaluator, cfg Config) (*voxel.BrickGrid, *cpu.SIMPResult, bool, bool, error) {
+	b, closeFn, log := resolveBackendAndLogger(cfg)
+	defer closeFn()
 	mat := study.Materials[0]
 	simpCfg := buildPreviewSIMPConfig(mat, domIn.PitchMM, cfg)
-	meshMap := indexMeshesByKey(meshes)
-	if grid, res, ok, hw, err := tryAccelPreview(study, domIn, meshMap, mat, simpCfg, eval); ok || err != nil {
-		return grid, res, ok, hw, err
+	meshMap := IndexMeshesByKey(meshes)
+
+	if b.Info().Kind == solver.KindVulkan13 {
+		grid, res, err := executeOnBackend(b, study, domIn, meshMap, mat, simpCfg, eval)
+		if err == nil {
+			return grid, res, true, b.IsHardwareGPU(), nil
+		}
+		log.Warn("preview: Vulkan 1.3 preview failed; falling back to pure-Go CPU backend", "device", b.Info().DeviceName, "err", err)
+		b = solver.NewCPUBackend(err.Error())
 	}
-	grid, err := voxel.BuildBrickGridCPU(domIn)
-	if err != nil {
-		return nil, nil, false, false, err
-	}
-	cases, err := bc.AssembleAllLoadCases(grid, meshMap, study, mat, eval)
-	if err != nil {
-		return nil, nil, false, false, err
-	}
-	res, err := cpu.RunSIMP(grid, cases, simpCfg)
+	grid, res, err := executeOnBackend(b, study, domIn, meshMap, mat, simpCfg, eval)
 	return grid, res, false, false, err
 }
 
-func tryAccelPreview(study *model.Study, domIn voxel.DomainInput, meshMap map[string]*voxel.WeldedMesh, mat model.MaterialCandidate, simpCfg cpu.SIMPConfig, eval bc.NormalEvaluator) (*voxel.BrickGrid, *cpu.SIMPResult, bool, bool, error) {
-	acc, closeFn, ok := openRegisteredAccel()
-	if !ok {
-		return nil, nil, false, false, nil
-	}
-	defer closeFn()
-	grid, err := acc.Voxelize(domIn)
+func executeOnBackend(b solver.Backend, study *model.Study, domIn voxel.DomainInput, meshMap map[string]*voxel.WeldedMesh, mat model.MaterialCandidate, simpCfg cpu.SIMPConfig, eval bc.NormalEvaluator) (*voxel.BrickGrid, *cpu.SIMPResult, error) {
+	grid, err := b.Voxelize(domIn)
 	if err != nil {
-		return nil, nil, false, false, nil
+		return nil, nil, err
 	}
 	cases, err := bc.AssembleAllLoadCases(grid, meshMap, study, mat, eval)
 	if err != nil {
-		return nil, nil, false, false, err
+		return nil, nil, err
 	}
-	res, err := acc.RunSIMP(grid, cases, simpCfg)
-	return grid, res, err == nil, acc.IsHardwareGPU(), nil
-}
-
-func openRegisteredAccel() (Accelerator, func(), bool) {
-	if registeredAccel == nil {
-		return nil, nil, false
-	}
-	acc, closeFn, err := registeredAccel()
-	return acc, closeFn, err == nil && acc != nil
+	res, err := b.RunSIMP(grid, cases, simpCfg)
+	return grid, res, err
 }
 
 func buildPreviewSIMPConfig(mat model.MaterialCandidate, pitchMM float64, cfg Config) cpu.SIMPConfig {
@@ -242,18 +249,16 @@ func buildPreviewSIMPConfig(mat model.MaterialCandidate, pitchMM float64, cfg Co
 		steps = DefaultPreviewSteps
 	}
 	sc := cpu.DefaultSIMPConfig(mat.YoungsMPa, mat.Poisson, vol)
-	sc.MaxSteps = steps
-	sc.FilterRadiusMM = 1.6 * pitchMM
-	sc.BetaStart = 1.0
-	sc.BetaMax = 4.0
-	sc.BetaPeriod = 6
-	sc.Solve.Tol = 1e-4
-	sc.Solve.MaxIters = 25
-	sc.Solve.MGLevels = 4
+	sc.Orthotropic, sc.MaxSteps, sc.FilterRadiusMM = mat.Orthotropic, steps, 1.6*pitchMM
+	sc.BetaStart, sc.BetaMax, sc.BetaPeriod = 1.0, 4.0, 6
+	sc.Solve.Tol, sc.Solve.MaxIters, sc.Solve.MGLevels = 1e-4, 25, 4
 	return sc
 }
 
-func indexMeshesByKey(meshes []*voxel.WeldedMesh) map[string]*voxel.WeldedMesh {
+// IndexMeshesByKey indexes non-nil WeldedMeshes by their persistent BodyKey.
+//
+//	meshMap := preview.IndexMeshesByKey(meshes)
+func IndexMeshesByKey(meshes []*voxel.WeldedMesh) map[string]*voxel.WeldedMesh {
 	out := make(map[string]*voxel.WeldedMesh, len(meshes))
 	for _, m := range meshes {
 		if m != nil && m.BodyKey != "" {

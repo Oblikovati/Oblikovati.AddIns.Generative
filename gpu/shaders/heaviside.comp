@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* heaviside.comp (M2-F10 #10): Smooth beta-Heaviside threshold projection +

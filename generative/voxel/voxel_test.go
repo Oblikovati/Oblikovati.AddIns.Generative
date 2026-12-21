@@ -160,3 +160,40 @@ func TestAnalyticSphereAndHollowCylinderCPUClassification(t *testing.T) {
 		t.Fatalf("hollow cylinder wall flag=%v, want FlagPreserve", got)
 	}
 }
+
+func TestPlanarSymmetrySnapshotPreservesStartingShapeAndPropagatesSDFAndInflate(t *testing.T) {
+	// Asymmetric StartingShape on +X [16..32] + Preserve boss on -X [0..6], mirrored across X=16 mm
+	// with a non-unit normal (2.5, 0, 0): mirrored FlagVoid on -X [6..16] must NOT overwrite
+	// StartingShape on +X [16..26], while Preserve on [0..6] must mirror onto [26..32] with negative Phi0MM!
+	pLeft := voxel.BuildBoxMesh("P_L", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{6, 8, 8})
+	seedRight := voxel.BuildBoxMesh("S_R", model.RoleStartingShape, [3]float64{16, 0, 0}, [3]float64{32, 8, 8})
+	sym := model.SymmetryPlane{
+		ID: "SYM_NONUNIT", Name: "Mid", Kind: model.SymmetryPlanar,
+		Origin: types.Vector{X: 1.6}, Normal: types.UnitVector{X: 2.5},
+	}
+	g, err := voxel.BuildBrickGridCPU(voxel.DomainInput{
+		Meshes:         []*voxel.WeldedMesh{pLeft, seedRight},
+		PitchMM:        1.0,
+		SymmetryPlanes: []model.SymmetryPlane{sym},
+	})
+	if err != nil {
+		t.Fatalf("BuildBrickGridCPU: %v", err)
+	}
+	if got := g.VoxelFlagAt(20, 4, 4); got != voxel.FlagStartingShape {
+		t.Fatalf("expected StartingShape at (20,4,4) not overwritten by mirrored FlagVoid, got %v", got)
+	}
+	if got := g.VoxelFlagAt(29, 4, 4); got != voxel.FlagPreserve {
+		t.Fatalf("expected mirrored Preserve at (29,4,4), got %v", got)
+	}
+	b := g.BrickAt(voxel.BrickCoord{BX: 3, BY: 0, BZ: 0})
+	if b == nil || !(b.Phi0MM[voxel.LocalVoxelOffset(5, 4, 4)] < 0) {
+		t.Fatalf("expected negative interior Phi0MM on mirrored Preserve voxel, got brick=%v", b)
+	}
+
+	// Verify InflateMeshOutward expands Obstacle bounding box cleanly.
+	obs := voxel.BuildBoxMesh("OBS", model.RoleObstacle, [3]float64{10, 10, 10}, [3]float64{20, 20, 20})
+	inf := voxel.InflateMeshOutward(obs, 3.0)
+	if !(inf.MinMM[0] < 7.1 && inf.MaxMM[0] > 22.9) {
+		t.Fatalf("expected inflated bounds ~[7..23], got [%v .. %v]", inf.MinMM, inf.MaxMM)
+	}
+}

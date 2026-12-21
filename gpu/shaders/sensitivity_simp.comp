@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* sensitivity_simp.comp (M2-F10 #10): GPU element compliance + self-weight adjoint

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* mg_smooth_chebyshev.comp (M2-F10 #10): Race-free damped Jacobi / Chebyshev

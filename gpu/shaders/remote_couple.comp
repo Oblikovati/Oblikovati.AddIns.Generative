@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* remote_couple.comp (M2-F08 #8, M2-F10 #10): 1 workgroup (64 threads) per
+ * unlocked Remote Constraint coupled face group.
+ *   mode == 0: projects targetVec in-place onto the orthonormal <=3-DOF rigid-rotation
+ *              subspace span(Q): y_i = sum_k (y . q_k) q_k[i].
+ *   mode == 1: finishes projected matvec y <- P_c y + (I - P_c) origX = origX + P_c (y - origX). */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer GroupMetaBuf  { ivec4 groupMeta[]; };
+layout(std430, set = 0, binding = 1) readonly buffer GroupNodesBuf { int groupNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer GroupBasisBuf { vec4 groupBasis[]; };
+layout(std430, set = 0, binding = 3) readonly buffer OrigXBuf      { float origX[]; };
+layout(std430, set = 0, binding = 4) buffer TargetVecBuf           { float targetVec[]; };
+
+layout(push_constant) uniform Push {
+    uint numGroups;
+    uint mode;
+} pc;
+
+shared float sPartials[3][64];
+shared float sCoeffs[3];
+
+void main() {
+    uint gIdx = gl_WorkGroupID.x;
+    if (gIdx >= pc.numGroups) return;
+
+    ivec4 meta = groupMeta[gIdx];
+    int nodeOff = meta.x;
+    int nodeCnt = meta.y;
+    int numModes = meta.z;
+    int basisOff = meta.w;
+    uint tid = gl_LocalInvocationID.x;
+
+    for (int k = 0; k < 3; k++) {
+        float acc = 0.0;
+        if (k < numModes) {
+            int modeBase = basisOff + k * nodeCnt;
+            for (int i = int(tid); i < nodeCnt; i += 64) {
+                int nid = groupNodes[nodeOff + i];
+                vec3 v = vec3(targetVec[3 * nid + 0], targetVec[3 * nid + 1], targetVec[3 * nid + 2]);
+                if (pc.mode == 1u) {
+                    v -= vec3(origX[3 * nid + 0], origX[3 * nid + 1], origX[3 * nid + 2]);
+                }
+                vec3 q = groupBasis[modeBase + i].xyz;
+                acc += dot(v, q);
+            }
+        }
+        sPartials[k][tid] = acc;
+    }
+    barrier();
+
+    if (tid < 3u) {
+        float total = 0.0;
+        for (int s = 0; s < 64; s++) {
+            total += sPartials[tid][s];
+        }
+        sCoeffs[tid] = total;
+    }
+    barrier();
+
+    for (int i = int(tid); i < nodeCnt; i += 64) {
+        int nid = groupNodes[nodeOff + i];
+        vec3 res = (pc.mode == 1u)
+            ? vec3(origX[3 * nid + 0], origX[3 * nid + 1], origX[3 * nid + 2])
+            : vec3(0.0);
+        for (int k = 0; k < numModes; k++) {
+            res += sCoeffs[k] * groupBasis[basisOff + k * nodeCnt + i].xyz;
+        }
+        targetVec[3 * nid + 0] = res.x;
+        targetVec[3 * nid + 1] = res.y;
+        targetVec[3 * nid + 2] = res.z;
+    }
+}

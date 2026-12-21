@@ -1,27 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* voxelize_bvh.comp (M2-F07 #7): 1 workgroup (8x8x8 = 512 threads) per candidate
- * sparse brick. Traverses the packed SAH/LBVH over role-tagged triangles, performs
- * 3-axis (+X, +Y, +Z) ray-parity majority voting + exact unsigned point-to-triangle
- * distance (Ericson §5.1.5) with child ordering along the ray direction, and outputs
- * per-voxel classification flags:
- *   0 = VOID, 1 = DESIGN, 2 = PRESERVE, 3 = OBSTACLE, 4 = STARTING_SHAPE
- * along with narrow-band signed distance phi0(x) in millimeters. */
+ * sparse brick. Traverses per-body watertight SAH BVHs (preserving exact boolean
+ * union across overlapping same-role bodies), performs 3-axis (+X, +Y, +Z)
+ * ray-parity majority voting + exact unsigned point-to-triangle distance
+ * (Ericson §5.1.5), and compacts only active (or symmetry-relevant) bricks via
+ * workgroup shared-memory reduction so empty/pure-Obstacle bricks transfer zero
+ * bytes back to the host. */
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer NodeBoundsBuf { vec4 nodeBounds[]; };
-layout(std430, set = 0, binding = 1) readonly buffer NodeMetaBuf   { ivec4 nodeMeta[]; };
-layout(std430, set = 0, binding = 2) readonly buffer TriVertsBuf   { vec4 triVerts[]; };
-layout(std430, set = 0, binding = 3) readonly buffer BrickCoordBuf { ivec4 brickCoords[]; };
-layout(std430, set = 0, binding = 4) writeonly buffer OutFlagsBuf  { uint outFlags[]; };
-layout(std430, set = 0, binding = 5) writeonly buffer OutPhiBuf    { float outPhi[]; };
+layout(std430, set = 0, binding = 0) readonly buffer NodeBoundsBuf  { vec4 nodeBounds[]; };
+layout(std430, set = 0, binding = 1) readonly buffer NodeMetaBuf    { ivec4 nodeMeta[]; };
+layout(std430, set = 0, binding = 2) readonly buffer TriVertsBuf    { vec4 triVerts[]; };
+layout(std430, set = 0, binding = 3) readonly buffer RoleRootsBuf   { int roleRoots[]; };
+layout(std430, set = 0, binding = 4) readonly buffer BrickCoordBuf  { ivec4 brickCoords[]; };
+layout(std430, set = 0, binding = 5) coherent buffer ActiveCountBuf { uint activeCount; };
+layout(std430, set = 0, binding = 6) writeonly buffer OutCoordsBuf  { ivec4 outCoords[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer OutFlagsBuf   { uint outFlags[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer OutPhiBuf     { float outPhi[]; };
 
 layout(push_constant) uniform Push {
     vec4 originAndPitch; /* xyz = originMM, w = pitchMM */
-    vec4 bandAndCounts;  /* x = bandMM, y = hasStarters (0/1), z = numBricks */
-    ivec4 rootIndices;   /* x = preserveRoot, y = obstacleRoot, z = starterRoot */
+    vec4 bandAndFlags;   /* x = bandMM, y = hasStarters (0/1), z = numBricks, w = keepObstacles (0/1) */
+    ivec4 roleStarts;    /* x = preserveStart, y = obstacleStart, z = starterStart */
+    ivec4 roleCounts;    /* x = preserveCount, y = obstacleCount, z = starterCount */
 } pc;
+
+shared uint sHasRelevant;
+shared uint sOutSlot;
 
 bool rayHitsAABB(vec3 orig, vec3 invDir, vec3 bmin, vec3 bmax, out float tminOut) {
     vec3 t1 = (bmin - orig) * invDir;
@@ -179,7 +187,7 @@ float unsignedDistBVH(int root, vec3 p, float capMM) {
     return sqrt(bestSq);
 }
 
-void evalRoleBVH(int root, vec3 p, float bandMM, out bool inside, out float phi) {
+void evalSingleBodyBVH(int root, vec3 p, float bandMM, out bool inside, out float phi) {
     if (root < 0) {
         inside = false;
         phi = bandMM;
@@ -187,7 +195,6 @@ void evalRoleBVH(int root, vec3 p, float bandMM, out bool inside, out float phi)
     }
     bool r0 = (countRayHitsBVH(root, p, vec3(1.0, 1.37e-5, 2.19e-5)) & 1) == 1;
     bool r1 = (countRayHitsBVH(root, p, vec3(2.11e-5, 1.0, 1.53e-5)) & 1) == 1;
-    /* Short-circuit 3rd ray when first 2 rays already agree on majority vote! */
     if (r0 == r1) {
         inside = r0;
     } else {
@@ -197,21 +204,40 @@ void evalRoleBVH(int root, vec3 p, float bandMM, out bool inside, out float phi)
     phi = inside ? -d : d;
 }
 
+void evalRoleBVHUnion(int startIdx, int count, vec3 p, float bandMM, out bool insideAny, out float bestPhi) {
+    insideAny = false;
+    bestPhi = bandMM;
+    for (int k = 0; k < count; k++) {
+        bool inBody;
+        float bodyPhi;
+        evalSingleBodyBVH(roleRoots[startIdx + k], p, bandMM, inBody, bodyPhi);
+        if (inBody) insideAny = true;
+        bestPhi = min(bestPhi, bodyPhi);
+    }
+}
+
 void main() {
     uint brickIdx = gl_WorkGroupID.x;
-    if (brickIdx >= uint(pc.bandAndCounts.z)) return;
+    if (brickIdx >= uint(pc.bandAndFlags.z)) return;
+
+    uint localSlot = uint((gl_LocalInvocationID.z * 8u + gl_LocalInvocationID.y) * 8u + gl_LocalInvocationID.x);
+    if (localSlot == 0u) {
+        sHasRelevant = 0u;
+    }
+    barrier();
 
     ivec3 bc = brickCoords[brickIdx].xyz;
     ivec3 loc = ivec3(gl_LocalInvocationID);
     ivec3 v = bc * 8 + loc;
     float pitch = pc.originAndPitch.w;
     vec3 p = pc.originAndPitch.xyz + (vec3(v) + vec3(0.5)) * pitch;
-    float band = pc.bandAndCounts.x;
-    bool hasStarters = pc.bandAndCounts.y > 0.5;
+    float band = pc.bandAndFlags.x;
+    bool hasStarters = pc.bandAndFlags.y > 0.5;
+    bool keepObstacles = pc.bandAndFlags.w > 0.5;
 
     bool inObs;
     float obsPhi;
-    evalRoleBVH(pc.rootIndices.y, p, band, inObs, obsPhi);
+    evalRoleBVHUnion(pc.roleStarts.y, pc.roleCounts.y, p, band, inObs, obsPhi);
 
     uint flag = 0u;
     float phi = band;
@@ -222,14 +248,14 @@ void main() {
     } else {
         bool inPres;
         float presPhi;
-        evalRoleBVH(pc.rootIndices.x, p, band, inPres, presPhi);
+        evalRoleBVHUnion(pc.roleStarts.x, pc.roleCounts.x, p, band, inPres, presPhi);
         if (inPres) {
             flag = 2u;
             phi = min(presPhi, -obsPhi);
         } else if (hasStarters) {
             bool inStart;
             float startPhi;
-            evalRoleBVH(pc.rootIndices.z, p, band, inStart, startPhi);
+            evalRoleBVHUnion(pc.roleStarts.z, pc.roleCounts.z, p, band, inStart, startPhi);
             if (inStart) {
                 flag = 4u;
                 phi = min(startPhi, -obsPhi);
@@ -243,8 +269,21 @@ void main() {
         }
     }
 
-    uint localSlot = uint((loc.z * 8 + loc.y) * 8 + loc.x);
-    uint outIdx = brickIdx * 512u + localSlot;
+    bool isSolid = (flag == 1u || flag == 2u || flag == 4u);
+    if (isSolid || (keepObstacles && flag != 0u)) {
+        atomicOr(sHasRelevant, 1u);
+    }
+    barrier();
+
+    if (sHasRelevant == 0u) return;
+
+    if (localSlot == 0u) {
+        sOutSlot = atomicAdd(activeCount, 1u);
+        outCoords[sOutSlot] = ivec4(bc, int(brickIdx));
+    }
+    barrier();
+
+    uint outIdx = sOutSlot * 512u + localSlot;
     outFlags[outIdx] = flag;
     outPhi[outIdx] = phi;
 }

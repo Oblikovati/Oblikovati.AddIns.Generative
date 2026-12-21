@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package solver defines the CGO_ENABLED=0 elasticity and SIMP solver Backend
-// contract with automatic runtime selection (Vulkan 1.3 GPU when available,
-// graceful fallback with diagnostic to the pure-Go float64 CPU backend; #6).
+// Package solver defines the CGO_ENABLED=0 voxelization, matrix-free H8 MGCG
+// elasticity, and modified-SIMP topology optimization Backend contract with
+// automatic runtime selection (Vulkan 1.3 GPU when available, graceful
+// fallback with explicit diagnostic reason to pure-Go float64 CPU; #6, #9, #10).
 package solver
 
-import "fmt"
+import (
+	"fmt"
+
+	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/solver/cpu"
+	"oblikovati.org/generative/generative/voxel"
+)
 
 // BackendKind identifies whether a Backend runs on Vulkan 1.3 GPU or pure-Go CPU.
 type BackendKind string
@@ -25,43 +32,45 @@ type BackendInfo struct {
 }
 
 // Backend is the CGO_ENABLED=0 compute backend abstraction shared by the engine,
-// live 3D Previewer, and solver pipelines (#6).
+// live 3D Previewer, and solver pipelines (#6, #9, #10).
 type Backend interface {
 	Info() BackendInfo
+	IsHardwareGPU() bool
+	Voxelize(in voxel.DomainInput) (*voxel.BrickGrid, error)
+	SolveElasticity(grid *voxel.BrickGrid, k0 cpu.Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, rhs []float64, cfg cpu.SolveConfig) ([]float64, cpu.SolveStats, error)
+	RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error)
 	Close() error
 }
 
 // Provider attempts to open a hardware/software compute Backend (e.g. Vulkan 1.3).
 type Provider func() (Backend, error)
 
-var gpuProvider Provider
-
-// RegisterGPUProvider wires the cgo Vulkan 1.3 Backend constructor at init time
-// when built with CGO_ENABLED=1.
-//
-//	solver.RegisterGPUProvider(openVulkanBackend)
-func RegisterGPUProvider(p Provider) {
-	gpuProvider = p
-}
-
-// SelectBackend opens the preferred Vulkan 1.3 GPU backend when available and
-// falls back cleanly to a pure-Go CPU backend with an explicit diagnostic reason
-// when CGO is disabled or no Vulkan 1.3 compute device is present (#6).
+// SelectBackend opens the preferred Vulkan 1.3 GPU backend when available (or
+// customGPU when non-nil) and falls back cleanly to a pure-Go float64 CPU
+// backend with an explicit diagnostic reason when CGO is disabled or no Vulkan
+// 1.3 compute device is present (#6).
 //
 //	backend := solver.SelectBackend(nil)
 func SelectBackend(customGPU Provider) Backend {
 	prov := customGPU
 	if prov == nil {
-		prov = gpuProvider
+		prov = defaultGPUProvider()
 	}
 	if prov == nil {
-		return &cpuFallbackBackend{reason: "Vulkan cgo provider disabled (CGO_ENABLED=0 or js/wasm build)"}
+		return NewCPUBackend("Vulkan cgo provider disabled (CGO_ENABLED=0 or js/wasm build)")
 	}
 	b, err := prov()
 	if err != nil {
-		return &cpuFallbackBackend{reason: fmt.Sprintf("Vulkan 1.3 unavailable: %v", err)}
+		return NewCPUBackend(fmt.Sprintf("Vulkan 1.3 unavailable: %v", err))
 	}
 	return b
+}
+
+// NewCPUBackend constructs the deterministic pure-Go float64 CPU Backend with an optional fallback reason.
+//
+//	cpuBackend := solver.NewCPUBackend("explicit CPU request")
+func NewCPUBackend(reason string) Backend {
+	return &cpuFallbackBackend{reason: reason}
 }
 
 type cpuFallbackBackend struct {
@@ -74,6 +83,20 @@ func (c *cpuFallbackBackend) Info() BackendInfo {
 		DeviceName:     "Pure-Go float64 CPU Backend",
 		FallbackReason: c.reason,
 	}
+}
+
+func (c *cpuFallbackBackend) IsHardwareGPU() bool { return false }
+
+func (c *cpuFallbackBackend) Voxelize(in voxel.DomainInput) (*voxel.BrickGrid, error) {
+	return voxel.BuildBrickGridCPU(in)
+}
+
+func (c *cpuFallbackBackend) SolveElasticity(grid *voxel.BrickGrid, k0 cpu.Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, rhs []float64, cfg cpu.SolveConfig) ([]float64, cpu.SolveStats, error) {
+	return cpu.SolveElasticity(grid, k0, elemModuliMPa, cset, rhs, cfg)
+}
+
+func (c *cpuFallbackBackend) RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error) {
+	return cpu.RunSIMP(grid, loadCases, cfg)
 }
 
 func (c *cpuFallbackBackend) Close() error { return nil }

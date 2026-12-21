@@ -111,14 +111,17 @@ func TestLive3DPreviewer15Steps64CubedUnder1500msAndStreamsMesh(t *testing.T) {
 		t.Errorf("Hardware GPU Live 3D Previewer took %v > 1.5 s budget", res.Elapsed)
 	}
 
-	// Verify dynamic obstacle/load adjustment re-streams an updated mesh cleanly!
+	// Verify dynamic obstacle/load adjustment AND ObstacleOffset inflation re-stream an updated mesh cleanly!
+	if err := st.SetObstacleOffset("B_OBS", 3.5); err != nil {
+		t.Fatalf("SetObstacleOffset: %v", err)
+	}
 	st.LoadCases[0].Loads[0].Direction = types.Vector{Y: 1, Z: -0.5}
 	res2, err := preview.RunAndStreamToHost(cli, st, preview.DefaultConfig())
 	if err != nil {
-		t.Fatalf("RunAndStreamToHost (updated load): %v", err)
+		t.Fatalf("RunAndStreamToHost (updated load + obstacle offset): %v", err)
 	}
 	if len(res2.Surface.Indices) == 0 {
-		t.Fatal("expected updated preview mesh after load direction adjustment")
+		t.Fatal("expected updated preview mesh after load and obstacle offset adjustment")
 	}
 }
 

@@ -28,15 +28,15 @@ int32_t vkgen_validation_errors(const VkGenDevice *dev) {
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     VkDebugUtilsMessageTypeFlagsEXT messageType,
-    const VkDebugUtilsMessengerCallbackDataEXT *callbackData,
-    void *userData) {
+    const VkDebugUtilsMessengerCallbackDataEXT *cbPayload,
+    void *ownerCtx) {
     (void)messageType;
-    VkGenDevice *dev = (VkGenDevice *)userData;
+    VkGenDevice *dev = (VkGenDevice *)ownerCtx;
     if (dev && (severity & (VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
                             VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT))) {
         dev->validationErrors++;
-        if (callbackData && callbackData->pMessage) {
-            snprintf(dev->lastValidationMsg, sizeof(dev->lastValidationMsg), "%s", callbackData->pMessage);
+        if (cbPayload && cbPayload->pMessage) {
+            snprintf(dev->lastValidationMsg, sizeof(dev->lastValidationMsg), "%s", cbPayload->pMessage);
         }
     }
     return VK_FALSE;
@@ -162,7 +162,7 @@ int vkgen_begin_single_cmd(VkGenDevice *dev, VkCommandBuffer *cmdOut, char **err
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
     if (vkAllocateCommandBuffers(dev->device, &cbai, cmdOut) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkAllocateCommandBuffers failed");
+        *errOut = vkgen_dup_err("vkAllocateCommandBuffers failed (expected valid commandPool)");
         return 0;
     }
     VkCommandBufferBeginInfo begin;
@@ -171,7 +171,7 @@ int vkgen_begin_single_cmd(VkGenDevice *dev, VkCommandBuffer *cmdOut, char **err
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(*cmdOut, &begin) != VK_SUCCESS) {
         vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, cmdOut);
-        *errOut = vkgen_dup_err("vkBeginCommandBuffer failed");
+        *errOut = vkgen_dup_err("vkBeginCommandBuffer failed (expected VK_SUCCESS)");
         return 0;
     }
     return 1;
@@ -180,7 +180,7 @@ int vkgen_begin_single_cmd(VkGenDevice *dev, VkCommandBuffer *cmdOut, char **err
 int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut) {
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
         vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
-        *errOut = vkgen_dup_err("vkEndCommandBuffer failed");
+        *errOut = vkgen_dup_err("vkEndCommandBuffer failed (expected VK_SUCCESS)");
         return 0;
     }
     VkSubmitInfo si;
@@ -194,7 +194,7 @@ int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut) {
     }
     vkFreeCommandBuffers(dev->device, dev->cmdPool, 1, &cmd);
     if (r != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkQueueSubmit/WaitIdle failed (VkResult=%d)", (int)r);
+        *errOut = vkgen_dup_err("vkQueueSubmit/WaitIdle failed (VkResult=%d; expected VK_SUCCESS=0)", (int)r);
         return 0;
     }
     return 1;
@@ -203,7 +203,7 @@ int vkgen_end_wait_cmd(VkGenDevice *dev, VkCommandBuffer cmd, char **errOut) {
 VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, char **errOut) {
     VkGenDevice *dev = (VkGenDevice *)calloc(1, sizeof(VkGenDevice));
     if (!dev) {
-        *errOut = vkgen_dup_err("calloc VkGenDevice failed");
+        *errOut = vkgen_dup_err("calloc VkGenDevice failed (expected non-NULL)");
         return NULL;
     }
     const char *valLayer = "VK_LAYER_KHRONOS_validation";
@@ -239,7 +239,7 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
         ici.pNext = &dbgCI;
     }
     if (vkCreateInstance(&ici, NULL, &dev->instance) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateInstance(Vulkan 1.3) failed");
+        *errOut = vkgen_dup_err("vkCreateInstance(Vulkan 1.3) failed (expected VK_SUCCESS)");
         free(dev);
         return NULL;
     }
@@ -256,7 +256,7 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
     uint32_t devCount = 0;
     vkEnumeratePhysicalDevices(dev->instance, &devCount, NULL);
     if (devCount == 0) {
-        *errOut = vkgen_dup_err("no Vulkan physical devices found");
+        *errOut = vkgen_dup_err("vkEnumeratePhysicalDevices returned %u devices (expected >= 1)", devCount);
         vkgen_destroy(dev);
         return NULL;
     }
@@ -293,7 +293,7 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
     free(devs);
 
     if (bestFamily < 0) {
-        *errOut = vkgen_dup_err("no Vulkan 1.3 compute device with subgroup arithmetic found");
+        *errOut = vkgen_dup_err("found 0/%u Vulkan 1.3 compute devices with subgroup arithmetic", devCount);
         vkgen_destroy(dev);
         return NULL;
     }
@@ -319,7 +319,7 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     if (vkCreateDevice(dev->physicalDevice, &dci, NULL, &dev->device) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateDevice(synchronization2) failed");
+        *errOut = vkgen_dup_err("vkCreateDevice(synchronization2) failed (expected VK_SUCCESS)");
         vkgen_destroy(dev);
         return NULL;
     }
@@ -331,7 +331,7 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpci.queueFamilyIndex = dev->queueFamily;
     if (vkCreateCommandPool(dev->device, &cpci, NULL, &dev->cmdPool) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateCommandPool failed");
+        *errOut = vkgen_dup_err("vkCreateCommandPool failed (expected VK_SUCCESS)");
         vkgen_destroy(dev);
         return NULL;
     }
@@ -346,12 +346,12 @@ VkGenDevice *vkgen_create(int32_t enableValidation, VkGenDeviceInfo *infoOut, ch
     dpci.poolSizeCount = 1;
     dpci.pPoolSizes = &poolSize;
     if (vkCreateDescriptorPool(dev->device, &dpci, NULL, &dev->descPool) != VK_SUCCESS) {
-        *errOut = vkgen_dup_err("vkCreateDescriptorPool failed");
+        *errOut = vkgen_dup_err("vkCreateDescriptorPool failed (expected VK_SUCCESS)");
         vkgen_destroy(dev);
         return NULL;
     }
 
-    if (!vkgen_ensure_staging(dev, 4u * 1024u * 1024u, errOut)) {
+    if (!vkgen_ensure_staging(dev, 1024u * 1024u, errOut)) {
         vkgen_destroy(dev);
         return NULL;
     }
@@ -389,11 +389,7 @@ void vkgen_destroy(VkGenDevice *dev) {
                 if (dev->buffers[i].memory) vkFreeMemory(dev->device, dev->buffers[i].memory, NULL);
             }
         }
-        if (dev->staging.buffer) {
-            if (dev->staging.mapped) vkUnmapMemory(dev->device, dev->staging.memory);
-            vkDestroyBuffer(dev->device, dev->staging.buffer, NULL);
-            vkFreeMemory(dev->device, dev->staging.memory, NULL);
-        }
+        vkgen_destroy_staging(dev);
         if (dev->descPool) vkDestroyDescriptorPool(dev->device, dev->descPool, NULL);
         if (dev->cmdPool) vkDestroyCommandPool(dev->device, dev->cmdPool, NULL);
         vkDestroyDevice(dev->device, NULL);

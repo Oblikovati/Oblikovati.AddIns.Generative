@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* matvec_h8.comp (M2-F10 #10): Race-free node-centric matrix-free H8 stiffness-vector

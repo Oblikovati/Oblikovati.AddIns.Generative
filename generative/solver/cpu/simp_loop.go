@@ -24,7 +24,7 @@ type simpBuffers struct {
 }
 
 func newSIMPBuffers(grid *voxel.BrickGrid, nCases int, initVol float64) *simpBuffers {
-	frozen := activePreserveFlags(grid)
+	frozen := ActivePreserveFlags(grid)
 	n := len(frozen)
 	b := &simpBuffers{
 		nElem: n, frozen: frozen, rho: make([]float64, n), rhoHat: make([]float64, n),
@@ -141,27 +141,36 @@ func applyFilterChainRule(buf *simpBuffers, flt *ConicFilter) {
 }
 
 func updateOptimalityCriteria(buf *simpBuffers, flt *ConicFilter, beta, eta, targetVol, move float64) (float64, float64) {
-	cand, volFrac := bisectOCMultiplier(buf, flt, beta, eta, targetVol, move)
+	return BisectOCUpdate(buf.rho, buf.frozen, buf.dc, buf.dv, flt, beta, eta, targetVol, move)
+}
+
+// BisectOCUpdate updates design densities rho in-place via Optimality Criteria
+// Lagrange-multiplier bisection enforcing projected volume fraction targetVol
+// while keeping frozen Preserve elements pinned to 1.0 (#9, #10).
+//
+//	maxChange, volFrac := cpu.BisectOCUpdate(rho, frozen, dc, dv, filter, beta, 0.5, 0.35, 0.2)
+func BisectOCUpdate(rho []float64, frozen []bool, dc, dv []float64, flt *ConicFilter, beta, eta, targetVol, move float64) (float64, float64) {
+	cand, volFrac := bisectOCMultiplier(rho, frozen, dc, dv, flt, beta, eta, targetVol, move)
 	var maxChg float64
 	for i, c := range cand {
-		maxChg = max(maxChg, math.Abs(c-buf.rho[i]))
-		buf.rho[i] = c
+		maxChg = max(maxChg, math.Abs(c-rho[i]))
+		rho[i] = c
 	}
 	return maxChg, volFrac
 }
 
-func bisectOCMultiplier(buf *simpBuffers, flt *ConicFilter, beta, eta, targetVol, move float64) ([]float64, float64) {
+func bisectOCMultiplier(rho []float64, frozen []bool, dc, dv []float64, flt *ConicFilter, beta, eta, targetVol, move float64) ([]float64, float64) {
 	lo, hi := 0.0, 1e9
-	cand, hat := make([]float64, buf.nElem), make([]float64, buf.nElem)
+	cand, hat := make([]float64, len(rho)), make([]float64, len(rho))
 	var volFrac float64
 	for range 45 {
 		if hi-lo <= 1e-12*(lo+hi+1e-12) {
 			break
 		}
 		lmid := 0.5 * (lo + hi)
-		proposeOCDensities(buf, cand, lmid, move)
+		proposeOCDensities(rho, frozen, dc, dv, cand, lmid, move)
 		flt.Forward(cand, hat)
-		volFrac = projectedVolumeFraction(hat, buf.frozen, beta, eta)
+		volFrac = projectedVolumeFraction(hat, frozen, beta, eta)
 		if volFrac > targetVol {
 			lo = lmid
 		} else {
@@ -171,13 +180,13 @@ func bisectOCMultiplier(buf *simpBuffers, flt *ConicFilter, beta, eta, targetVol
 	return cand, volFrac
 }
 
-func proposeOCDensities(buf *simpBuffers, cand []float64, lmid, move float64) {
-	for i, old := range buf.rho {
-		if buf.frozen[i] {
+func proposeOCDensities(rho []float64, frozen []bool, dc, dv, cand []float64, lmid, move float64) {
+	for i, old := range rho {
+		if frozen[i] {
 			cand[i] = 1.0
 			continue
 		}
-		be := max(-buf.dc[i], 1e-15) / max(lmid*max(buf.dv[i], 1e-12), 1e-30)
+		be := max(-dc[i], 1e-15) / max(lmid*max(dv[i], 1e-12), 1e-30)
 		proposed := old * math.Sqrt(be)
 		cand[i] = min(1.0, min(old+move, max(1e-3, max(old-move, proposed))))
 	}
@@ -213,7 +222,10 @@ func activeElementCenters(grid *voxel.BrickGrid) [][3]float64 {
 	return out
 }
 
-func activePreserveFlags(grid *voxel.BrickGrid) []bool {
+// ActivePreserveFlags returns a boolean mask over active elements marking FlagPreserve voxels.
+//
+//	frozen := cpu.ActivePreserveFlags(grid)
+func ActivePreserveFlags(grid *voxel.BrickGrid) []bool {
 	out := make([]bool, 0, grid.ActiveElementCount())
 	for bi := range grid.Bricks {
 		for _, f := range grid.Bricks[bi].Flags {

@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/voxel"
 )
 
@@ -15,6 +16,7 @@ type SIMPConfig struct {
 	YoungsMPa      float64
 	EminRatio      float64
 	Poisson        float64
+	Orthotropic    *model.OrthotropicProps
 	Penalty        float64
 	FilterRadiusMM float64
 	TargetVolFrac  float64
@@ -184,15 +186,52 @@ func ModifiedSIMPModulus(rhoTilde, e0, eMin, penalty float64) (float64, float64)
 	return eMin + rp*(e0-eMin), drp * (e0 - eMin)
 }
 
+// ResolveUnitStiffness builds the 24x24 reference element stiffness matrix K0
+// normalized by cfg.YoungsMPa for either isotropic or AnisotropicElastic
+// orthotropic materials (#9, #10).
+//
+//	k0, err := cpu.ResolveUnitStiffness(cfg, grid.PitchMM)
+func ResolveUnitStiffness(cfg SIMPConfig, pitchMM float64) (Stiffness24, error) {
+	if cfg.Orthotropic == nil {
+		return UnitHex8Stiffness(cfg.Poisson, pitchMM)
+	}
+	cMat, err := normalizedOrthotropicTensor(cfg.Orthotropic, cfg.YoungsMPa)
+	if err != nil {
+		return Stiffness24{}, err
+	}
+	return Hex8StiffnessFromTensor(cMat, pitchMM)
+}
+
+func normalizedOrthotropicTensor(ort *model.OrthotropicProps, refYoungs float64) (Tensor6, error) {
+	cMat, err := OrthotropicTensor(
+		[3]float64{ort.ExMPa, ort.EyMPa, ort.EzMPa},
+		[3]float64{ort.NuXY, ort.NuYZ, ort.NuXZ},
+		[3]float64{ort.GxyMPa, ort.GyzMPa, ort.GxzMPa},
+	)
+	if err != nil {
+		return Tensor6{}, err
+	}
+	scale := 1.0 / max(refYoungs, ort.ExMPa)
+	for r := range 6 {
+		for col := range 6 {
+			cMat[r][col] *= scale
+		}
+	}
+	return cMat, nil
+}
+
 // RunSIMP executes the deterministic multi-load-case modified-SIMP + conic filter +
 // beta-Heaviside continuation + Optimality Criteria topology optimization loop (#9).
 //
 //	res, err := cpu.RunSIMP(grid, loadCases, cfg)
 func RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg SIMPConfig) (*SIMPResult, error) {
 	if grid == nil || len(loadCases) == 0 {
-		return nil, fmt.Errorf("cpu: RunSIMP requires non-nil BrickGrid and >= 1 AssembledLoadCase")
+		return nil, fmt.Errorf("cpu: RunSIMP got grid=%v loadCases=%d (expected non-nil BrickGrid and >= 1 AssembledLoadCase)", grid != nil, len(loadCases))
 	}
-	k0, err := UnitHex8Stiffness(cfg.Poisson, grid.PitchMM)
+	if cfg.Orthotropic != nil && cfg.YoungsMPa <= 0 {
+		cfg.YoungsMPa = cfg.Orthotropic.ExMPa
+	}
+	k0, err := ResolveUnitStiffness(cfg, grid.PitchMM)
 	if err != nil {
 		return nil, err
 	}

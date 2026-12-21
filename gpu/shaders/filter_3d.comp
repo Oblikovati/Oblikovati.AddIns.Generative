@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #version 450
 
 /* filter_3d.comp (M2-F10 #10): GPU 3D conic density filter forward & adjoint pass:

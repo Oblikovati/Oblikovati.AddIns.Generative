@@ -61,19 +61,25 @@ func TestGPUVoxelizerParityOnSphereCylinderAndBracket(t *testing.T) {
 		PitchMM: 1.0,
 	})
 
-	p1 := voxel.BuildBoxMesh("P1", model.RolePreserve, [3]float64{0.1, 0.1, 0.1}, [3]float64{7.9, 7.9, 7.9})
+	// Multi-body bracket INCLUDING overlapping Preserve boxes (P1 + P1_OVERLAP)
+	// verifying exact boolean-union parity rather than merged-soup XOR holes!
+	p1 := voxel.BuildBoxMesh("P1", model.RolePreserve, [3]float64{0.1, 0.1, 0.1}, [3]float64{9.9, 7.9, 7.9})
+	p1Overlap := voxel.BuildBoxMesh("P1_OVERLAP", model.RolePreserve, [3]float64{5.1, 0.1, 0.1}, [3]float64{12.9, 7.9, 7.9})
 	p2 := voxel.BuildBoxMesh("P2", model.RolePreserve, [3]float64{24.1, 0.1, 0.1}, [3]float64{31.9, 7.9, 7.9})
 	seed := voxel.BuildBoxMesh("S1", model.RoleStartingShape, [3]float64{0, 0, 0}, [3]float64{32, 16, 8})
 	obs := voxel.BuildBoxMesh("O1", model.RoleObstacle, [3]float64{7.8, 7.8, -0.2}, [3]float64{16.2, 16.2, 8.2})
 	bracketIn := voxel.DomainInput{
-		Meshes:  []*voxel.WeldedMesh{p1, p2, seed, obs},
+		Meshes:  []*voxel.WeldedMesh{p1, p1Overlap, p2, seed, obs},
 		PitchMM: 1.0,
 	}
-	assertVoxelParity(t, "MultiBodyBracket", dev, bracketIn)
+	assertVoxelParity(t, "MultiBodyBracketWithOverlappingUnion", dev, bracketIn)
 
 	gpuBracket, err := dev.VoxelizeDomain(bracketIn)
 	if err != nil {
 		t.Fatalf("VoxelizeDomain(bracket): %v", err)
+	}
+	if got := gpuBracket.VoxelFlagAt(7, 4, 4); got != voxel.FlagPreserve {
+		t.Fatalf("expected overlapping Preserve union voxel (7,4,4) to be FlagPreserve, got %v", got)
 	}
 	if b := gpuBracket.BrickAt(voxel.BrickCoord{BX: 1, BY: 1, BZ: 0}); b != nil {
 		t.Fatalf("expected GPU pure-Obstacle brick (1,1,0) to allocate zero storage, got %+v", b.Coord)
@@ -90,52 +96,70 @@ func TestGPUVoxelizer100kTriangleThroughput(t *testing.T) {
 	}
 	defer func() { _ = dev.Close() }()
 
-	var coords []float64
-	var indices []int
+	// Build a >=100k-triangle multi-body assembly distributed across a true 256^3
+	// effective domain ([0..256] x [0..256] x [0..256] mm at PitchMM=1.0 => 32x32x32 = 32,768 candidate bricks!).
+	meshes := make([]*voxel.WeldedMesh, 0, 12)
+	totalTris := 0
 	for k := range 10 {
-		sph := voxel.BuildSphereMesh("S", model.RolePreserve, [3]float64{12.0 + float64(k)*25.6, 16.0, 16.0}, 9.5, 72, 72)
-		base := len(coords) / 3
+		pos := 16.0 + float64(k)*24.0
+		sph := voxel.BuildSphereMesh("S", model.RolePreserve, [3]float64{pos, pos, pos}, 9.5, 72, 72)
+		var coords []float64
+		var indices []int
 		for _, v := range sph.Vertices {
 			coords = append(coords, v[0]/10.0, v[1]/10.0, v[2]/10.0)
 		}
 		for _, tri := range sph.Tris {
-			indices = append(indices, base+tri.V[0], base+tri.V[1], base+tri.V[2])
+			indices = append(indices, tri.V[0], tri.V[1], tri.V[2])
 		}
+		welded, wErr := voxel.WeldFacetSoup("BODY_10K", model.RolePreserve, wire.FacetSetResult{
+			VertexCoordinates: coords,
+			VertexIndices:     indices,
+			IndexCountPerFace: []int{len(indices)},
+		}, []string{"F_ALL"})
+		if wErr != nil {
+			t.Fatalf("WeldFacetSoup: %v", wErr)
+		}
+		totalTris += len(welded.Tris)
+		meshes = append(meshes, welded)
 	}
-	assembly, err := voxel.WeldFacetSoup("ASM_100K", model.RolePreserve, wire.FacetSetResult{
-		VertexCoordinates: coords,
-		VertexIndices:     indices,
-		IndexCountPerFace: []int{len(indices)},
-	}, []string{"F_ALL"})
-	if err != nil {
-		t.Fatalf("WeldFacetSoup(100k): %v", err)
+	if totalTris < 100000 {
+		t.Fatalf("expected >= 100k triangles, got %d", totalTris)
 	}
-	if len(assembly.Tris) < 100000 {
-		t.Fatalf("expected >= 100k triangles, got %d", len(assembly.Tris))
-	}
-	seed := voxel.BuildBoxMesh("ENV", model.RoleStartingShape, [3]float64{0, 0, 0}, [3]float64{256, 32, 32})
+	// Corner Preserve anchors at (0,0,0) and (256,256,256) + diagonal truss StartingShape
+	// so the effective domain is strictly 256 x 256 x 256 (16,777,216 candidate voxels)!
+	cornerLo := voxel.BuildBoxMesh("P_MIN", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{16, 16, 16})
+	cornerHi := voxel.BuildBoxMesh("P_MAX", model.RolePreserve, [3]float64{240, 240, 240}, [3]float64{256, 256, 256})
+	meshes = append(meshes, cornerLo, cornerHi)
+
 	in := voxel.DomainInput{
-		Meshes:  []*voxel.WeldedMesh{assembly, seed},
-		PitchMM: 1.0,
+		Meshes:        meshes,
+		PitchMM:       1.0,
+		ExactEnvelope: true,
 	}
 
-	bvhStart := time.Now()
-	prepared, err := gpu.PrepareVoxelizerScene(in)
-	bvhElapsed := time.Since(bvhStart)
-	if err != nil {
-		t.Fatalf("PrepareVoxelizerScene: %v", err)
+	// Warm pipeline compilation once before end-to-end measurement.
+	if _, err := dev.VoxelizeDomain(voxel.DomainInput{Meshes: []*voxel.WeldedMesh{cornerLo}, PitchMM: 8.0, ExactEnvelope: true}); err != nil {
+		t.Fatalf("warmup VoxelizeDomain: %v", err)
 	}
 
 	t0 := time.Now()
-	grid, gpuDur, cpuDur, err := dev.VoxelizePreparedSceneTimed(prepared)
-	elapsed := time.Since(t0)
+	prepared, err := gpu.PrepareVoxelizerScene(in)
 	if err != nil {
-		t.Fatalf("VoxelizePreparedSceneTimed(100k): %v", err)
+		t.Fatalf("PrepareVoxelizerScene: %v", err)
 	}
-	t.Logf("100k-tri (%d tris) onto %v domain (%d bricks) on %q: BVH=%v, GPU=%v, Assemble=%v, Total=%v",
-		len(assembly.Tris), grid.VoxelDims, len(grid.Bricks), dev.Info().Name, bvhElapsed, gpuDur, cpuDur, elapsed)
+	bvhElapsed := time.Since(t0)
+	grid, gpuDur, asmDur, err := dev.VoxelizePreparedSceneTimed(prepared)
+	totalElapsed := time.Since(t0)
+	if err != nil {
+		t.Fatalf("VoxelizePreparedSceneTimed(100k on 256^3): %v", err)
+	}
+	if grid.VoxelDims != [3]int{256, 256, 256} {
+		t.Fatalf("expected 256^3 effective domain, got %v", grid.VoxelDims)
+	}
+	t.Logf("100k-tri (%d tris) onto %v effective domain (%d active sparse bricks / 32768 candidates) on %q: BVH=%v, GPU=%v, Assemble=%v, EndToEndTotal=%v",
+		totalTris, grid.VoxelDims, len(grid.Bricks), dev.Info().Name, bvhElapsed, gpuDur, asmDur, totalElapsed)
 
-	if (dev.Info().DeviceType == 1 || dev.Info().DeviceType == 2) && elapsed > 250*time.Millisecond {
-		t.Errorf("hardware GPU voxelization took %v > 250 ms target", elapsed)
+	if dev.IsHardwareGPU() && !raceEnabled && totalElapsed > 250*time.Millisecond {
+		t.Errorf("hardware GPU end-to-end 100k-tri 256^3 voxelization took %v > 250 ms target", totalElapsed)
 	}
 }

@@ -9,6 +9,8 @@ import (
 )
 
 func (d *Device) ensureSolverPipelines() (solverPipelines, error) {
+	d.pipeMu.Lock()
+	defer d.pipeMu.Unlock()
 	if d.pipes.ready {
 		return d.pipes, nil
 	}
@@ -38,6 +40,9 @@ func (d *Device) ensureSolverPipelines() (solverPipelines, error) {
 	if p.heaviside, err = d.CreatePipeline(6, 24, heavisideSpv); err != nil {
 		return p, err
 	}
+	if p.remoteCouple, err = d.CreatePipeline(5, 8, remoteCoupleSpv); err != nil {
+		return p, err
+	}
 	p.ready = true
 	d.pipes = p
 	return p, nil
@@ -65,6 +70,12 @@ type gpuLevelBuffers struct {
 	bufX   BufferHandle
 	bufAx  BufferHandle
 	bufRes BufferHandle
+
+	numCoupled     int
+	bufCoupledMeta BufferHandle
+	bufCoupledNode BufferHandle
+	bufCoupledBase BufferHandle
+	bufCoupledTmpX BufferHandle
 
 	allocated []BufferHandle
 }
@@ -157,10 +168,55 @@ func (d *Device) populateLevelOperatorBuffers(lb *gpuLevelBuffers, op *cpu.Level
 	if err := d.UploadFloat32(lb.bufInvDiag, f64SliceToF32(op.InvDiag)); err != nil {
 		return err
 	}
+	if len(op.Coupled) > 0 {
+		if err := d.populateCoupledBuffers(lb, op.Coupled, nDOF); err != nil {
+			return err
+		}
+	}
 	if !isCoarse {
 		return nil
 	}
 	return d.populateTransferBuffers(lb, op.Level)
+}
+
+func (d *Device) populateCoupledBuffers(lb *gpuLevelBuffers, groups []bc.CoupledGroup, nDOF int) error {
+	var meta []int32
+	var nodes []int32
+	var basis []float32
+	for _, g := range groups {
+		nOff := int32(len(nodes))
+		nCnt := int32(len(g.Nodes))
+		nModes := int32(len(g.Basis))
+		bOff := int32(len(basis) / 4)
+		meta = append(meta, nOff, nCnt, nModes, bOff)
+		nodes = append(nodes, g.Nodes...)
+		for _, mode := range g.Basis {
+			for _, v := range mode {
+				basis = append(basis, float32(v[0]), float32(v[1]), float32(v[2]), 0)
+			}
+		}
+	}
+	var err error
+	lb.numCoupled = len(groups)
+	if lb.bufCoupledMeta, err = d.allocAndTrack(lb, len(meta)*4); err != nil {
+		return err
+	}
+	if lb.bufCoupledNode, err = d.allocAndTrack(lb, max(len(nodes)*4, 16)); err != nil {
+		return err
+	}
+	if lb.bufCoupledBase, err = d.allocAndTrack(lb, max(len(basis)*4, 16)); err != nil {
+		return err
+	}
+	if lb.bufCoupledTmpX, err = d.allocAndTrack(lb, nDOF*4); err != nil {
+		return err
+	}
+	if err := d.UploadInt32(lb.bufCoupledMeta, meta); err != nil {
+		return err
+	}
+	if err := d.UploadInt32(lb.bufCoupledNode, nodes); err != nil {
+		return err
+	}
+	return d.UploadFloat32(lb.bufCoupledBase, basis)
 }
 
 func (d *Device) populateTransferBuffers(lb *gpuLevelBuffers, lvl voxel.MGLevel) error {

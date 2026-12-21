@@ -35,3 +35,6 @@ var filter3DSpv []byte
 
 //go:embed shaders/heaviside.comp.spv
 var heavisideSpv []byte
+
+//go:embed shaders/remote_couple.comp.spv
+var remoteCoupleSpv []byte

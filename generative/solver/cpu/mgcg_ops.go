@@ -19,6 +19,7 @@ func (op *LevelOperator) applyProjectionsInPlace(v []float64) {
 		v[base+1] = p[3]*vx + p[4]*vy + p[5]*vz
 		v[base+2] = p[6]*vx + p[7]*vy + p[8]*vz
 	}
+	bc.ApplyCoupledGroupsInPlace(op.Coupled, v)
 }
 
 // ApplyProjections multiplies P_i * v_i in-place across all nodes on LevelOperator.
@@ -76,8 +77,12 @@ func addNullspaceComplement(src, projSrc, dst []float64) {
 func computeProjectedInvDiag(op *LevelOperator) []float64 {
 	raw := accumulateRawNodeBlocks(op)
 	inv := make([]float64, len(raw)*3)
+	projs := op.DiagProjectors
+	if len(projs) != len(raw) {
+		projs = op.Projectors
+	}
 	for nid, block := range raw {
-		blk := project3x3Block(op.Projectors[nid], block)
+		blk := project3x3Block(projs[nid], block)
 		for d := range 3 {
 			if blk[3*d+d] > 1e-18 {
 				inv[3*nid+d] = 1.0 / blk[3*d+d]
@@ -106,7 +111,7 @@ func accumulateRawNodeBlocks(op *LevelOperator) [][9]float64 {
 }
 
 func project3x3Block(p bc.Mat3, k [9]float64) [9]float64 {
-	pkp := mul3(p, mul3(bc.Mat3(k), p))
+	pkp := bc.MulMat3(p, bc.MulMat3(bc.Mat3(k), p))
 	for d := range 3 {
 		pkp[3*d+d] += 1.0 - p[3*d+d]
 	}
@@ -123,6 +128,7 @@ func applyPreconditioner(ops []*LevelOperator, lvl int, r, z []float64, cfg Solv
 		return
 	}
 	vCycle(ops, lvl, r, z, cfg)
+	op.applyProjectionsInPlace(z)
 }
 
 func vCycle(ops []*LevelOperator, lvl int, rhs, x []float64, cfg SolveConfig) {
@@ -151,12 +157,15 @@ func computeResidual(op *LevelOperator, rhs, x []float64) []float64 {
 	for i := range rhs {
 		res[i] = rhs[i] - ax[i]
 	}
+	op.applyProjectionsInPlace(res)
 	return res
 }
 
 // ChebyshevOrderWeights returns symmetric polynomial smoothing step weights
 // targeting [0.18*rho_max, 1.05*rho_max] (rho_max ~ 2.25 for 3D H8 elasticity)
 // so pre- and post-smoothing form an exact SPD V-cycle preconditioner (#9, #10).
+//
+//	weights := cpu.ChebyshevOrderWeights(0.48, 3)
 func ChebyshevOrderWeights(omega float64, steps int) []float64 {
 	if steps == 3 {
 		// Symmetric 3-step Chebyshev roots for [0.4, 2.35]: [w0, w1, w0]!
@@ -300,7 +309,7 @@ func scatterProjectedPairToBand(band []float64, ld int, k0 *Stiffness24, ni, nj,
 		k0[24*(ki+1)+kj+0], k0[24*(ki+1)+kj+1], k0[24*(ki+1)+kj+2],
 		k0[24*(ki+2)+kj+0], k0[24*(ki+2)+kj+1], k0[24*(ki+2)+kj+2],
 	}
-	pkp := mul3(pi, mul3(blk, pj))
+	pkp := bc.MulMat3(pi, bc.MulMat3(blk, pj))
 	for r := range 3 {
 		for c := range 3 {
 			if row, col := bi+r, bj+c; col <= row {

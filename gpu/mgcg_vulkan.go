@@ -197,8 +197,11 @@ func (d *Device) runGPUMGCG(pipes solverPipelines, levels []*gpuLevelBuffers, rh
 func (d *Device) applyGPUPreconditioner(pipes solverPipelines, levels []*gpuLevelBuffers, bufR, bufZ BufferHandle, cfg cpu.SolveConfig) error {
 	fine := levels[0]
 	if len(levels) == 1 {
-		op := makeSmoothOp(pipes.smooth, bufR, fine.bufAx, fine.bufInvDiag, fine.bufProj, bufZ, fine.numNodes, 2, 1.0)
-		return d.SubmitBatch([]DispatchOp{op}, DefaultSliceDispatches)
+		ops := []DispatchOp{makeSmoothOp(pipes.smooth, bufR, fine.bufAx, fine.bufInvDiag, fine.bufProj, bufZ, fine.numNodes, 2, 1.0)}
+		if fine.numCoupled > 0 {
+			ops = append(ops, makeRemoteCoupleOp(pipes.remoteCouple, fine, bufZ, bufZ, 0))
+		}
+		return d.SubmitBatch(ops, DefaultSliceDispatches)
 	}
 	if err := d.gpuVectorCopy(pipes, bufR, fine.bufRhs, fine.bufAx, fine.numNodes*3); err != nil {
 		return err
@@ -209,7 +212,33 @@ func (d *Device) applyGPUPreconditioner(pipes solverPipelines, levels []*gpuLeve
 	if err := d.gpuVCycle(pipes, levels, 0, cfg); err != nil {
 		return err
 	}
+	if fine.numCoupled > 0 {
+		if err := d.SubmitBatch([]DispatchOp{makeRemoteCoupleOp(pipes.remoteCouple, fine, fine.bufX, fine.bufX, 0)}, DefaultSliceDispatches); err != nil {
+			return err
+		}
+	}
 	return d.gpuVectorCopy(pipes, fine.bufX, bufZ, fine.bufAx, fine.numNodes*3)
+}
+
+func appendLevelMatVecOps(ops []DispatchOp, pipes solverPipelines, lvl *gpuLevelBuffers, bufX, bufY BufferHandle) []DispatchOp {
+	if lvl.numCoupled == 0 {
+		return append(ops, makeMatVecOp(pipes.matvec, lvl, bufX, bufY))
+	}
+	return append(ops,
+		makeCGVecOp(pipes.cgAxpyDot, bufX, lvl.bufCoupledTmpX, bufY, lvl.numNodes*3, 3, 0),
+		makeRemoteCoupleOp(pipes.remoteCouple, lvl, lvl.bufCoupledTmpX, lvl.bufCoupledTmpX, 0),
+		makeMatVecOp(pipes.matvec, lvl, lvl.bufCoupledTmpX, bufY),
+		makeRemoteCoupleOp(pipes.remoteCouple, lvl, bufX, bufY, 1),
+	)
+}
+
+func appendLevelSmoothStep(ops []DispatchOp, pipes solverPipelines, cur *gpuLevelBuffers, weight float32) []DispatchOp {
+	ops = appendLevelMatVecOps(ops, pipes, cur, cur.bufX, cur.bufAx)
+	ops = append(ops, makeSmoothOp(pipes.smooth, cur.bufRhs, cur.bufAx, cur.bufInvDiag, cur.bufProj, cur.bufX, cur.numNodes, 0, weight))
+	if cur.numCoupled > 0 {
+		ops = append(ops, makeRemoteCoupleOp(pipes.remoteCouple, cur, cur.bufX, cur.bufX, 0))
+	}
+	return ops
 }
 
 func (d *Device) gpuVCycle(pipes solverPipelines, levels []*gpuLevelBuffers, lvl int, cfg cpu.SolveConfig) error {
@@ -225,17 +254,17 @@ func (d *Device) gpuVCycle(pipes solverPipelines, levels []*gpuLevelBuffers, lvl
 	weights := cpu.ChebyshevOrderWeights(omega, steps)
 	var downOps []DispatchOp
 	for _, w := range weights {
-		downOps = append(downOps,
-			makeMatVecOp(pipes.matvec, cur, cur.bufX, cur.bufAx),
-			makeSmoothOp(pipes.smooth, cur.bufRhs, cur.bufAx, cur.bufInvDiag, cur.bufProj, cur.bufX, cur.numNodes, 0, float32(w)),
-		)
+		downOps = appendLevelSmoothStep(downOps, pipes, cur, float32(w))
 	}
 	coarse := levels[lvl+1]
+	downOps = appendLevelMatVecOps(downOps, pipes, cur, cur.bufX, cur.bufAx)
 	downOps = append(downOps,
-		makeMatVecOp(pipes.matvec, cur, cur.bufX, cur.bufAx),
 		makeSmoothOp(pipes.smooth, cur.bufRhs, cur.bufAx, cur.bufInvDiag, cur.bufProj, cur.bufRes, cur.numNodes, 1, 0),
-		makeRestrictOp(pipes.restrict, coarse, cur.bufRes, coarse.bufRhs),
 	)
+	if cur.numCoupled > 0 {
+		downOps = append(downOps, makeRemoteCoupleOp(pipes.remoteCouple, cur, cur.bufRes, cur.bufRes, 0))
+	}
+	downOps = append(downOps, makeRestrictOp(pipes.restrict, coarse, cur.bufRes, coarse.bufRhs))
 	if err := d.SubmitBatch(downOps, DefaultSliceDispatches); err != nil {
 		return err
 	}
@@ -246,11 +275,11 @@ func (d *Device) gpuVCycle(pipes solverPipelines, levels []*gpuLevelBuffers, lvl
 		return err
 	}
 	upOps := []DispatchOp{makeProlongOp(pipes.prolong, coarse, cur, coarse.bufX, cur.bufX)}
+	if cur.numCoupled > 0 {
+		upOps = append(upOps, makeRemoteCoupleOp(pipes.remoteCouple, cur, cur.bufX, cur.bufX, 0))
+	}
 	for i := len(weights) - 1; i >= 0; i-- {
-		upOps = append(upOps,
-			makeMatVecOp(pipes.matvec, cur, cur.bufX, cur.bufAx),
-			makeSmoothOp(pipes.smooth, cur.bufRhs, cur.bufAx, cur.bufInvDiag, cur.bufProj, cur.bufX, cur.numNodes, 0, float32(weights[i])),
-		)
+		upOps = appendLevelSmoothStep(upOps, pipes, cur, float32(weights[i]))
 	}
 	return d.SubmitBatch(upOps, DefaultSliceDispatches)
 }
@@ -267,30 +296,42 @@ func (d *Device) solveGPUCoarsest(pipes solverPipelines, coarse *gpuLevelBuffers
 		return d.UploadFloat32(coarse.bufX, f64SliceToF32(x64))
 	}
 	steps := max(cfg.SmoothIters*8, 16)
-	ops := make([]DispatchOp, 0, steps*2)
+	var ops []DispatchOp
 	for range steps {
-		ops = append(ops,
-			makeMatVecOp(pipes.matvec, coarse, coarse.bufX, coarse.bufAx),
-			makeSmoothOp(pipes.smooth, coarse.bufRhs, coarse.bufAx, coarse.bufInvDiag, coarse.bufProj, coarse.bufX, coarse.numNodes, 0, 0.48),
-		)
+		ops = appendLevelSmoothStep(ops, pipes, coarse, 0.48)
 	}
 	return d.SubmitBatch(ops, DefaultSliceDispatches)
 }
 
 func (d *Device) gpuMatVec(pipes solverPipelines, lvl *gpuLevelBuffers, bufX, bufY BufferHandle) error {
-	return d.SubmitBatch([]DispatchOp{makeMatVecOp(pipes.matvec, lvl, bufX, bufY)}, DefaultSliceDispatches)
+	ops := appendLevelMatVecOps(nil, pipes, lvl, bufX, bufY)
+	return d.SubmitBatch(ops, DefaultSliceDispatches)
+}
+
+func makeRemoteCoupleOp(pipe PipelineHandle, lvl *gpuLevelBuffers, bufOrigX, bufTarget BufferHandle, mode uint32) DispatchOp {
+	var pc [8]byte
+	binary.LittleEndian.PutUint32(pc[0:4], uint32(lvl.numCoupled))
+	binary.LittleEndian.PutUint32(pc[4:8], mode)
+	return DispatchOp{
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{lvl.bufCoupledMeta, lvl.bufCoupledNode, lvl.bufCoupledBase, bufOrigX, bufTarget},
+		PushConstants: pc[:],
+		GroupX:        uint32(lvl.numCoupled),
+		GroupY:        1,
+		GroupZ:        1,
+	}
 }
 
 func makeMatVecOp(pipe PipelineHandle, lvl *gpuLevelBuffers, bufX, bufY BufferHandle) DispatchOp {
 	var pc [4]byte
 	binary.LittleEndian.PutUint32(pc[:], uint32(lvl.numNodes))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{lvl.bufK0, lvl.bufElems, lvl.bufModuli, lvl.bufNodeInc, lvl.bufProj, bufX, bufY},
-		PushData: pc[:],
-		GroupX:   uint32((lvl.numNodes + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{lvl.bufK0, lvl.bufElems, lvl.bufModuli, lvl.bufNodeInc, lvl.bufProj, bufX, bufY},
+		PushConstants: pc[:],
+		GroupX:        uint32((lvl.numNodes + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -300,12 +341,12 @@ func makeSmoothOp(pipe PipelineHandle, bufRhs, bufAx, bufInvDiag, bufProj, bufOu
 	binary.LittleEndian.PutUint32(pc[4:8], mode)
 	binary.LittleEndian.PutUint32(pc[8:12], math.Float32bits(omega))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{bufRhs, bufAx, bufInvDiag, bufProj, bufOut},
-		PushData: pc[:],
-		GroupX:   uint32((numNodes + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{bufRhs, bufAx, bufInvDiag, bufProj, bufOut},
+		PushConstants: pc[:],
+		GroupX:        uint32((numNodes + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -313,12 +354,12 @@ func makeRestrictOp(pipe PipelineHandle, coarse *gpuLevelBuffers, bufResFine, bu
 	var pc [4]byte
 	binary.LittleEndian.PutUint32(pc[:], uint32(coarse.numNodes))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{coarse.bufRestRowPtr, coarse.bufRestIds, coarse.bufRestWts, coarse.bufProj, bufResFine, bufResCoarse},
-		PushData: pc[:],
-		GroupX:   uint32((coarse.numNodes + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{coarse.bufRestRowPtr, coarse.bufRestIds, coarse.bufRestWts, coarse.bufProj, bufResFine, bufResCoarse},
+		PushConstants: pc[:],
+		GroupX:        uint32((coarse.numNodes + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -326,12 +367,12 @@ func makeProlongOp(pipe PipelineHandle, coarse, fine *gpuLevelBuffers, bufErrCoa
 	var pc [4]byte
 	binary.LittleEndian.PutUint32(pc[:], uint32(fine.numNodes))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{coarse.bufProlF2C, coarse.bufProlWts, fine.bufProj, bufErrCoarse, bufXFine},
-		PushData: pc[:],
-		GroupX:   uint32((fine.numNodes + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{coarse.bufProlF2C, coarse.bufProlWts, fine.bufProj, bufErrCoarse, bufXFine},
+		PushConstants: pc[:],
+		GroupX:        uint32((fine.numNodes + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -341,12 +382,12 @@ func makeCGVecOp(pipe PipelineHandle, bufX, bufY, bufPart BufferHandle, count in
 	binary.LittleEndian.PutUint32(pc[4:8], mode)
 	binary.LittleEndian.PutUint32(pc[8:12], math.Float32bits(scalar))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{bufX, bufY, bufPart},
-		PushData: pc[:],
-		GroupX:   uint32((count + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{bufX, bufY, bufPart},
+		PushConstants: pc[:],
+		GroupX:        uint32((count + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 

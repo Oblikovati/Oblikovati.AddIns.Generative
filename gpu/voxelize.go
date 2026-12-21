@@ -5,16 +5,17 @@ package gpu
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 	"time"
 
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/voxel"
 )
 
-const voxelizeBricksPerChunk = 4096
+const voxelizeBricksPerChunk = 8192
 
-// PreparedVoxelScene holds pre-built SAH BVH buffers and domain bounds ready
-// for upload and GPU BVH/SDF voxelization (#7).
+// PreparedVoxelScene holds pre-built per-body SAH BVH buffers and domain bounds
+// ready for upload and GPU BVH/SDF voxelization (#7).
 type PreparedVoxelScene struct {
 	origin        [3]float64
 	pitchMM       float64
@@ -26,8 +27,8 @@ type PreparedVoxelScene struct {
 	candidates    []voxel.BrickCoord
 }
 
-// PrepareVoxelizerScene constructs the role SAH BVHs and candidate brick table
-// for DomainInput prior to GPU execution (#7).
+// PrepareVoxelizerScene constructs per-body SAH BVHs (preserving exact boolean
+// union on overlapping same-role bodies) and candidate brick coordinates (#7).
 //
 //	scene, err := gpu.PrepareVoxelizerScene(domainInput)
 func PrepareVoxelizerScene(in voxel.DomainInput) (*PreparedVoxelScene, error) {
@@ -51,8 +52,8 @@ func PrepareVoxelizerScene(in voxel.DomainInput) (*PreparedVoxelScene, error) {
 	}, nil
 }
 
-// VoxelizeDomain builds the role SAH BVHs and discretizes in onto an 8x8x8
-// sparse brick grid on the Vulkan 1.3 GPU (#7).
+// VoxelizeDomain builds the per-body role SAH BVHs and discretizes in onto an
+// 8x8x8 sparse brick grid on the Vulkan 1.3 GPU (#7).
 //
 //	grid, err := dev.VoxelizeDomain(domainInput)
 func (d *Device) VoxelizeDomain(in voxel.DomainInput) (*voxel.BrickGrid, error) {
@@ -72,8 +73,9 @@ func (d *Device) VoxelizePreparedScene(sc *PreparedVoxelScene) (*voxel.BrickGrid
 	return g, err
 }
 
-// VoxelizePreparedSceneTimed executes voxelize_bvh.comp and returns GPU kernel
-// time and CPU sparse-grid assembly time separately for profiling (#7).
+// VoxelizePreparedSceneTimed executes voxelize_bvh.comp with GPU shared-memory
+// active-brick compaction and returns GPU kernel time and CPU sparse-grid
+// assembly time separately for profiling (#7).
 //
 //	grid, gpuDur, asmDur, err := dev.VoxelizePreparedSceneTimed(scene)
 func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.BrickGrid, time.Duration, time.Duration, error) {
@@ -82,21 +84,33 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	bufBounds, err := d.AllocBuffer(max(len(sc.packed.nodeBounds)*4, 16))
+
+	var handles []BufferHandle
+	alloc := func(sz int) (BufferHandle, error) {
+		h, aErr := d.AllocBuffer(max(sz, 16))
+		if aErr == nil {
+			handles = append(handles, h)
+		}
+		return h, aErr
+	}
+	defer func() { d.freeHandles(handles) }()
+
+	bufBounds, err := alloc(len(sc.packed.nodeBounds) * 4)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufBounds) }()
-	bufMeta, err := d.AllocBuffer(max(len(sc.packed.nodeMeta)*4, 16))
+	bufMeta, err := alloc(len(sc.packed.nodeMeta) * 4)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufMeta) }()
-	bufTris, err := d.AllocBuffer(max(len(sc.packed.triVerts)*4, 16))
+	bufTris, err := alloc(len(sc.packed.triVerts) * 4)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufTris) }()
+	bufRoots, err := alloc(len(sc.packed.roleRoots) * 4)
+	if err != nil {
+		return nil, 0, 0, err
+	}
 
 	if err := d.UploadFloat32(bufBounds, sc.packed.nodeBounds); err != nil {
 		return nil, 0, 0, err
@@ -107,29 +121,41 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 	if err := d.UploadFloat32(bufTris, sc.packed.triVerts); err != nil {
 		return nil, 0, 0, err
 	}
+	if err := d.UploadInt32(bufRoots, sc.packed.roleRoots); err != nil {
+		return nil, 0, 0, err
+	}
 
-	chunkCap := min(len(sc.candidates), voxelizeBricksPerChunk)
-	bufCoords, err := d.AllocBuffer(chunkCap * 16)
+	chunkCap := min(max(len(sc.candidates), 1), voxelizeBricksPerChunk)
+	bufCoords, err := alloc(chunkCap * 16)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufCoords) }()
-	bufFlags, err := d.AllocBuffer(chunkCap * voxel.BrickVoxels * 4)
+	bufActiveCnt, err := alloc(16)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufFlags) }()
-	bufPhi, err := d.AllocBuffer(chunkCap * voxel.BrickVoxels * 4)
+	bufOutCoords, err := alloc(chunkCap * 16)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	defer func() { _ = d.FreeBuffer(bufPhi) }()
+	bufFlags, err := alloc(chunkCap * voxel.BrickVoxels * 4)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	bufPhi, err := alloc(chunkCap * voxel.BrickVoxels * 4)
+	if err != nil {
+		return nil, 0, 0, err
+	}
 
 	t0 := sc.candidates
 	var active []voxel.ClassifiedBrick
 	rawFlags := make([]uint32, chunkCap*voxel.BrickVoxels)
 	rawPhi := make([]float32, chunkCap*voxel.BrickVoxels)
+	outCoordWords := make([]int32, chunkCap*4)
 	coordWords := make([]int32, chunkCap*4)
+	var cntWord [1]uint32
+	keepObstacles := len(sc.symmetry) > 0
+	hasStarters := sc.packed.starterCount > 0 || sc.exactEnvelope
 
 	for start := 0; start < len(t0); start += chunkCap {
 		end := min(start+chunkCap, len(t0))
@@ -143,41 +169,52 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 		if err := d.UploadInt32(bufCoords, coordWords[:len(batch)*4]); err != nil {
 			return nil, 0, 0, err
 		}
-		pc := encodeVoxelizePush(sc.origin, sc.pitchMM, sc.bandMM, sc.packed.starterRoot >= 0 || sc.exactEnvelope, len(batch), sc.packed.preserveRoot, sc.packed.obstacleRoot, sc.packed.starterRoot)
+		if err := d.ZeroBuffer(bufActiveCnt, 4); err != nil {
+			return nil, 0, 0, err
+		}
+		pc := encodeVoxelizePush(sc, hasStarters, keepObstacles, len(batch))
 		op := DispatchOp{
-			Pipeline: pipe,
-			Buffers:  []BufferHandle{bufBounds, bufMeta, bufTris, bufCoords, bufFlags, bufPhi},
-			PushData: pc[:],
-			GroupX:   uint32(len(batch)),
-			GroupY:   1,
-			GroupZ:   1,
+			Pipeline:      pipe,
+			Buffers:       []BufferHandle{bufBounds, bufMeta, bufTris, bufRoots, bufCoords, bufActiveCnt, bufOutCoords, bufFlags, bufPhi},
+			PushConstants: pc[:],
+			GroupX:        uint32(len(batch)),
+			GroupY:        1,
+			GroupZ:        1,
 		}
 		if err := d.SubmitBatch([]DispatchOp{op}, DefaultSliceDispatches); err != nil {
 			return nil, 0, 0, err
 		}
-		nVoxels := len(batch) * voxel.BrickVoxels
+		if err := d.DownloadUint32(bufActiveCnt, cntWord[:]); err != nil {
+			return nil, 0, 0, err
+		}
+		nActive := int(cntWord[0])
+		if nActive == 0 {
+			continue
+		}
+		if err := d.DownloadInt32(bufOutCoords, outCoordWords[:nActive*4]); err != nil {
+			return nil, 0, 0, err
+		}
+		nVoxels := nActive * voxel.BrickVoxels
 		if err := d.DownloadUint32(bufFlags, rawFlags[:nVoxels]); err != nil {
 			return nil, 0, 0, err
 		}
 		if err := d.DownloadFloat32(bufPhi, rawPhi[:nVoxels]); err != nil {
 			return nil, 0, 0, err
 		}
-		for bi, bc := range batch {
+		for bi := range nActive {
 			base := bi * voxel.BrickVoxels
-			hasSolid := false
-			var cb voxel.ClassifiedBrick
-			cb.Coord = bc
+			cb := voxel.ClassifiedBrick{
+				Coord: voxel.BrickCoord{
+					BX: int(outCoordWords[4*bi+0]),
+					BY: int(outCoordWords[4*bi+1]),
+					BZ: int(outCoordWords[4*bi+2]),
+				},
+			}
 			for s := range voxel.BrickVoxels {
-				f := voxel.VoxelFlag(rawFlags[base+s])
-				cb.Flags[s] = f
+				cb.Flags[s] = voxel.VoxelFlag(rawFlags[base+s])
 				cb.Phi0MM[s] = rawPhi[base+s]
-				if voxel.IsSolidElement(f) {
-					hasSolid = true
-				}
 			}
-			if hasSolid {
-				active = append(active, cb)
-			}
+			active = append(active, cb)
 		}
 	}
 	gpuDur := time.Since(gpuStart)
@@ -188,10 +225,12 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 }
 
 func (d *Device) ensureVoxelizePipeline() (PipelineHandle, error) {
+	d.pipeMu.Lock()
+	defer d.pipeMu.Unlock()
 	if d.hasVoxPipe {
 		return d.voxPipe, nil
 	}
-	pipe, err := d.CreatePipeline(6, 48, voxelizeBVHSpv)
+	pipe, err := d.CreatePipeline(9, 64, voxelizeBVHSpv)
 	if err != nil {
 		return -1, err
 	}
@@ -201,66 +240,61 @@ func (d *Device) ensureVoxelizePipeline() (PipelineHandle, error) {
 }
 
 type gpuPackedBVHs struct {
-	nodeBounds   []float32
-	nodeMeta     []int32
-	triVerts     []float32
-	preserveRoot int32
-	obstacleRoot int32
-	starterRoot  int32
+	nodeBounds    []float32
+	nodeMeta      []int32
+	triVerts      []float32
+	roleRoots     []int32
+	preserveStart int32
+	preserveCount int32
+	obstacleStart int32
+	obstacleCount int32
+	starterStart  int32
+	starterCount  int32
 }
 
 func packRoleBVHsForGPU(meshes []*voxel.WeldedMesh) gpuPackedBVHs {
-	out := gpuPackedBVHs{preserveRoot: -1, obstacleRoot: -1, starterRoot: -1}
-	pres := mergeRoleMesh(meshes, model.RolePreserve)
-	obs := mergeRoleMesh(meshes, model.RoleObstacle)
-	start := mergeRoleMesh(meshes, model.RoleStartingShape)
-	if pres != nil {
-		out.preserveRoot = appendBVHToGPU(&out, voxel.BuildBVH(pres))
+	built := make([]*voxel.BVH, len(meshes))
+	var wg sync.WaitGroup
+	for i, m := range meshes {
+		if m == nil || len(m.Tris) == 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, wm *voxel.WeldedMesh) {
+			defer wg.Done()
+			built[idx] = voxel.BuildBVH(wm)
+		}(i, m)
 	}
-	if obs != nil {
-		out.obstacleRoot = appendBVHToGPU(&out, voxel.BuildBVH(obs))
+	wg.Wait()
+
+	var out gpuPackedBVHs
+	appendRole := func(role model.BodyRole) (int32, int32) {
+		start := int32(len(out.roleRoots))
+		var cnt int32
+		for i, m := range meshes {
+			if m != nil && m.Role == role && built[i] != nil {
+				root := appendBVHToGPU(&out, built[i])
+				if root >= 0 {
+					out.roleRoots = append(out.roleRoots, root)
+					cnt++
+				}
+			}
+		}
+		return start, cnt
 	}
-	if start != nil {
-		out.starterRoot = appendBVHToGPU(&out, voxel.BuildBVH(start))
-	}
+	out.preserveStart, out.preserveCount = appendRole(model.RolePreserve)
+	out.obstacleStart, out.obstacleCount = appendRole(model.RoleObstacle)
+	out.starterStart, out.starterCount = appendRole(model.RoleStartingShape)
+
 	if len(out.nodeBounds) == 0 {
 		out.nodeBounds = make([]float32, 8)
 		out.nodeMeta = make([]int32, 4)
 		out.triVerts = make([]float32, 12)
 	}
-	return out
-}
-
-func mergeRoleMesh(meshes []*voxel.WeldedMesh, role model.BodyRole) *voxel.WeldedMesh {
-	var merged *voxel.WeldedMesh
-	for _, m := range meshes {
-		if m == nil || m.Role != role || len(m.Tris) == 0 {
-			continue
-		}
-		if merged == nil {
-			merged = &voxel.WeldedMesh{
-				Role:     role,
-				Vertices: append([][3]float64(nil), m.Vertices...),
-				Tris:     append([]voxel.Triangle(nil), m.Tris...),
-				MinMM:    m.MinMM,
-				MaxMM:    m.MaxMM,
-			}
-			continue
-		}
-		base := len(merged.Vertices)
-		merged.Vertices = append(merged.Vertices, m.Vertices...)
-		for _, t := range m.Tris {
-			merged.Tris = append(merged.Tris, voxel.Triangle{
-				V:       [3]int{t.V[0] + base, t.V[1] + base, t.V[2] + base},
-				FaceTag: t.FaceTag,
-			})
-		}
-		for a := range 3 {
-			merged.MinMM[a] = min(merged.MinMM[a], m.MinMM[a])
-			merged.MaxMM[a] = max(merged.MaxMM[a], m.MaxMM[a])
-		}
+	if len(out.roleRoots) == 0 {
+		out.roleRoots = []int32{-1}
 	}
-	return merged
+	return out
 }
 
 func appendBVHToGPU(dst *gpuPackedBVHs, bvh *voxel.BVH) int32 {
@@ -297,26 +331,33 @@ func candidateBrickCoords(dims [3]int) []voxel.BrickCoord {
 	return out
 }
 
-func encodeVoxelizePush(origin [3]float64, pitch, band float64, hasStarter bool, numBricks int, pRoot, oRoot, sRoot int32) [48]byte {
-	var pc [48]byte
+func encodeVoxelizePush(sc *PreparedVoxelScene, hasStarter, keepObstacles bool, numBricks int) [64]byte {
+	var pc [64]byte
 	putF32 := func(off int, v float32) { binary.LittleEndian.PutUint32(pc[off:off+4], math.Float32bits(v)) }
 	putI32 := func(off int, v int32) { binary.LittleEndian.PutUint32(pc[off:off+4], uint32(v)) }
 
-	putF32(0, float32(origin[0]))
-	putF32(4, float32(origin[1]))
-	putF32(8, float32(origin[2]))
-	putF32(12, float32(pitch))
+	putF32(0, float32(sc.origin[0]))
+	putF32(4, float32(sc.origin[1]))
+	putF32(8, float32(sc.origin[2]))
+	putF32(12, float32(sc.pitchMM))
 
-	putF32(16, float32(band))
+	putF32(16, float32(sc.bandMM))
 	if hasStarter {
 		putF32(20, 1.0)
 	}
 	putF32(24, float32(numBricks))
-	putF32(28, 0)
+	if keepObstacles {
+		putF32(28, 1.0)
+	}
 
-	putI32(32, pRoot)
-	putI32(36, oRoot)
-	putI32(40, sRoot)
+	putI32(32, sc.packed.preserveStart)
+	putI32(36, sc.packed.obstacleStart)
+	putI32(40, sc.packed.starterStart)
 	putI32(44, 0)
+
+	putI32(48, sc.packed.preserveCount)
+	putI32(52, sc.packed.obstacleCount)
+	putI32(56, sc.packed.starterCount)
+	putI32(60, 0)
 	return pc
 }

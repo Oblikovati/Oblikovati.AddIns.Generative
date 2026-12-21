@@ -171,6 +171,18 @@ func TestTimoshenkoCantileverBendingWithin3PercentAndOrthotropic(t *testing.T) {
 			t.Fatalf("orthotropic isotropic-limit mismatch at %d: %v vs %v", i, kOrtho[i], k0[i])
 		}
 	}
+
+	// Verify Sylvester SPD check rejects an indefinite compliance tensor (det > 0, m2 < 0)!
+	// With E=(1,1,1), nu12=1.5 => m1=1 > 0, m2 = 1 - 2.25 = -1.25 < 0, nu23=1.5, nu13=-1.5 => det > 0!
+	if _, err := cpu.OrthotropicTensor([3]float64{1, 1, 1}, [3]float64{1.5, 1.5, -1.5}, [3]float64{1, 1, 1}); err == nil {
+		t.Fatal("expected OrthotropicTensor to reject indefinite 2-negative-eigenvalue compliance tensor")
+	}
+
+	// Verify BuildHierarchyOperators factorizes direct Cholesky even on tiny 8h coarse grids (<=150 DOFs)!
+	ops, err := cpu.BuildHierarchyOperators(grid, k0, moduli, alc.Constraints, 4)
+	if err != nil || !ops[len(ops)-1].HasDirectCoarseSolve() {
+		t.Fatalf("expected tiny 8h coarse operator to own direct Cholesky solver (err=%v)", err)
+	}
 }
 
 func TestMBBBeamAndThreeHoleLBracketDeterministicSIMPConvergence(t *testing.T) {
@@ -259,5 +271,19 @@ func TestMBBBeamAndThreeHoleLBracketDeterministicSIMPConvergence(t *testing.T) {
 	t.Logf("3-Hole L-Bracket SIMP: step1 C=%.4f -> step%d C=%.4f, volFrac=%.3f", resL.History[0].Compliance, lastL.Step, lastL.Compliance, lastL.VolFrac)
 	if !(lastL.Compliance < resL.History[0].Compliance) {
 		t.Fatalf("L-Bracket compliance did not improve: %v -> %v", resL.History[0].Compliance, lastL.Compliance)
+	}
+
+	// 3. Verify AnisotropicElastic orthotropic material wiring in RunSIMP (#9)!
+	orthoCfg := simpCfg
+	orthoCfg.MaxSteps = 4
+	orthoCfg.YoungsMPa = 135000
+	orthoCfg.Orthotropic = &model.OrthotropicProps{
+		ExMPa: 135000, EyMPa: 10000, EzMPa: 10000,
+		NuXY: 0.30, NuYZ: 0.40, NuXZ: 0.30,
+		GxyMPa: 5000, GyzMPa: 3600, GxzMPa: 5000,
+	}
+	resOrtho, err := cpu.RunSIMP(gridMBB, []*bc.AssembledLoadCase{lcMBB}, orthoCfg)
+	if err != nil || len(resOrtho.History) != 4 {
+		t.Fatalf("orthotropic RunSIMP failed: err=%v steps=%d", err, len(resOrtho.History))
 	}
 }

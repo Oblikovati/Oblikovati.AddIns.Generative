@@ -10,6 +10,8 @@ import (
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/preview"
+	"oblikovati.org/generative/generative/voxel"
 )
 
 func (e *Engine) handleBCPanelStringControl(ev wire.PanelValueChangedEvent) bool {
@@ -17,15 +19,25 @@ func (e *Engine) handleBCPanelStringControl(ev wire.PanelValueChangedEvent) bool
 	defer e.mu.Unlock()
 	switch ev.ControlId {
 	case bc.CtrlConstraintKind:
-		e.draft.constraintKind = model.ConstraintKind(ev.Value)
-	case bc.CtrlPinRadial:
-		e.draft.pinRadial = parsePanelBool(ev.Value)
-	case bc.CtrlPinAxial:
-		e.draft.pinAxial = parsePanelBool(ev.Value)
-	case bc.CtrlPinTangent:
-		e.draft.pinTangent = parsePanelBool(ev.Value)
+		e.drafts.constraint.kind = model.ConstraintKind(ev.Value)
 	case bc.CtrlLoadKind:
-		e.draft.loadKind = model.LoadKind(ev.Value)
+		e.drafts.load.kind = model.LoadKind(ev.Value)
+	default:
+		return e.applyConstraintBoolControl(ev.ControlId, parsePanelBool(ev.Value))
+	}
+	return true
+}
+
+func (e *Engine) applyConstraintBoolControl(ctrlID string, flag bool) bool {
+	switch ctrlID {
+	case bc.CtrlPinRadial:
+		e.drafts.constraint.pinRadial = flag
+	case bc.CtrlPinAxial:
+		e.drafts.constraint.pinAxial = flag
+	case bc.CtrlPinTangent:
+		e.drafts.constraint.pinTangent = flag
+	case bc.CtrlLockRotations:
+		e.drafts.constraint.lockRotations = flag
 	default:
 		return false
 	}
@@ -37,76 +49,177 @@ func parsePanelBool(raw string) bool {
 	return v == "true" || v == "1" || v == "yes"
 }
 
+func parseEntityReferences(refs []string) (string, []string) {
+	var bodyKey string
+	var faces []string
+	for _, r := range refs {
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(r), "face:"), "body:")
+		if b, f, ok := strings.Cut(trimmed, ":"); ok && b != "" && f != "" {
+			if bodyKey == "" {
+				bodyKey = b
+			}
+			faces = append(faces, f)
+		} else if trimmed != "" && bodyKey == "" {
+			bodyKey = trimmed
+		}
+	}
+	return bodyKey, faces
+}
+
 func (e *Engine) applyBCDraftNumericEdit(ctrlID string, val float64) bool {
+	if e.applyConstraintNumericEdit(ctrlID, val) {
+		return true
+	}
+	return e.applyLoadNumericEdit(ctrlID, val)
+}
+
+func (e *Engine) applyConstraintNumericEdit(ctrlID string, val float64) bool {
+	if setVecAxis(&e.drafts.constraint.axisDir, ctrlID, bc.CtrlAxisDirX, bc.CtrlAxisDirY, bc.CtrlAxisDirZ, val) {
+		return true
+	}
+	return setVecAxis(&e.drafts.constraint.remoteMM, ctrlID, bc.CtrlRemoteX, bc.CtrlRemoteY, bc.CtrlRemoteZ, val)
+}
+
+func (e *Engine) applyLoadNumericEdit(ctrlID string, val float64) bool {
+	if ctrlID == bc.CtrlLoadMag {
+		e.drafts.load.magnitude = val
+		return true
+	}
+	if setVecAxis(&e.drafts.load.dir, ctrlID, bc.CtrlLoadDirX, bc.CtrlLoadDirY, bc.CtrlLoadDirZ, val) {
+		return true
+	}
+	return setVecAxis(&e.drafts.load.remoteMM, ctrlID, bc.CtrlLoadRemoteX, bc.CtrlLoadRemoteY, bc.CtrlLoadRemoteZ, val)
+}
+
+func setVecAxis(dst *[3]float64, ctrlID, idX, idY, idZ string, val float64) bool {
 	switch ctrlID {
-	case bc.CtrlLoadMag:
-		e.draft.loadMag = val
-	case bc.CtrlLoadDirX:
-		e.draft.loadDir[0] = val
-	case bc.CtrlLoadDirY:
-		e.draft.loadDir[1] = val
-	case bc.CtrlLoadDirZ:
-		e.draft.loadDir[2] = val
+	case idX:
+		dst[0] = val
+	case idY:
+		dst[1] = val
+	case idZ:
+		dst[2] = val
 	default:
 		return false
 	}
 	return true
 }
 
-func (e *Engine) applyConstraintDraft(st *model.Study, draft prepDraft) {
-	faceKey, ok := e.resolveDraftTargetFace(st, draft, true)
-	if !ok {
-		return
-	}
-	r, a, t := draft.pinRadial, draft.pinAxial, draft.pinTangent
-	e.mu.Lock()
-	lc := &st.LoadCases[0]
-	id := fmt.Sprintf("C_%d", len(lc.Constraints)+1)
-	lc.Constraints = append(lc.Constraints, model.StructuralConstraint{
-		ID: id, Name: string(draft.constraintKind) + " " + id, Kind: draft.constraintKind,
-		BodyID: draft.bodyKey, FaceKey: faceKey, LockRadial: &r, LockAxial: &a, LockTangent: &t,
-	})
-	e.mu.Unlock()
-	e.persistStudies()
-	_ = e.syncWorkbench()
-	_ = e.refreshPreviewIfActive()
-}
-
-func (e *Engine) applyLoadDraft(st *model.Study, draft prepDraft) {
-	faceKey, ok := e.resolveDraftTargetFace(st, draft, draft.loadKind != model.LoadGravity)
-	if !ok {
-		return
-	}
-	e.mu.Lock()
-	lc := &st.LoadCases[0]
-	id := fmt.Sprintf("L_%d", len(lc.Loads)+1)
-	lc.Loads = append(lc.Loads, model.StructuralLoad{
-		ID: id, Name: string(draft.loadKind) + " " + id, Kind: draft.loadKind,
-		BodyID: draft.bodyKey, FaceKey: faceKey, Magnitude: draft.loadMag,
-		Direction: types.Vector{X: draft.loadDir[0], Y: draft.loadDir[1], Z: draft.loadDir[2]},
-	})
-	e.mu.Unlock()
-	e.persistStudies()
-	_ = e.syncWorkbench()
-	_ = e.refreshPreviewIfActive()
-}
-
-func (e *Engine) resolveDraftTargetFace(st *model.Study, draft prepDraft, needFace bool) (string, bool) {
+func resolveTargetLoadCase(st *model.Study, activeID string) *model.LoadCase {
 	if st == nil || len(st.LoadCases) == 0 {
-		return "", false
+		return nil
+	}
+	for i := range st.LoadCases {
+		if st.LoadCases[i].ID == activeID {
+			return &st.LoadCases[i]
+		}
+	}
+	return &st.LoadCases[0]
+}
+
+func (e *Engine) applyConstraintDraft(st *model.Study, lcID string, target targetDraft, draft constraintDraft) {
+	faces, ok := e.resolveDraftTargetFaces(st, target, true)
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	lc := resolveTargetLoadCase(st, lcID)
+	for _, faceKey := range faces {
+		lc.Constraints = append(lc.Constraints, buildConstraintSpec(len(lc.Constraints)+1, target.bodyKey, faceKey, draft))
+	}
+	e.mu.Unlock()
+	e.finishBCUpdate()
+}
+
+func buildConstraintSpec(seq int, bodyKey, faceKey string, d constraintDraft) model.StructuralConstraint {
+	id := fmt.Sprintf("C_%d", seq)
+	r, a, t, lr := d.pinRadial, d.pinAxial, d.pinTangent, d.lockRotations
+	return model.StructuralConstraint{
+		ID: id, Name: string(d.kind) + " " + id, Kind: d.kind, BodyID: bodyKey, FaceKey: faceKey,
+		LockRadial: &r, LockAxial: &a, LockTangent: &t, LockRotations: &lr,
+		AxisDir:       types.Vector{X: d.axisDir[0], Y: d.axisDir[1], Z: d.axisDir[2]},
+		RemotePointMM: types.Vector{X: d.remoteMM[0], Y: d.remoteMM[1], Z: d.remoteMM[2]},
+	}
+}
+
+func (e *Engine) applyLoadDraft(st *model.Study, lcID string, target targetDraft, draft loadDraft) {
+	faces, ok := e.resolveDraftTargetFaces(st, target, draft.kind != model.LoadGravity)
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	lc := resolveTargetLoadCase(st, lcID)
+	for _, faceKey := range faces {
+		id := fmt.Sprintf("L_%d", len(lc.Loads)+1)
+		lc.Loads = append(lc.Loads, model.StructuralLoad{
+			ID: id, Name: string(draft.kind) + " " + id, Kind: draft.kind,
+			BodyID: target.bodyKey, FaceKey: faceKey, Magnitude: draft.magnitude,
+			Direction:     types.Vector{X: draft.dir[0], Y: draft.dir[1], Z: draft.dir[2]},
+			RemotePointMM: types.Vector{X: draft.remoteMM[0], Y: draft.remoteMM[1], Z: draft.remoteMM[2]},
+		})
+	}
+	e.mu.Unlock()
+	e.finishBCUpdate()
+}
+
+func (e *Engine) finishBCUpdate() {
+	e.persistStudies()
+	_ = e.syncWorkbench()
+	e.refreshBoundaryGlyphs()
+	_ = e.refreshPreviewIfActive()
+}
+
+func (e *Engine) resolveDraftTargetFaces(st *model.Study, target targetDraft, needFace bool) ([]string, bool) {
+	if st == nil || len(st.LoadCases) == 0 {
+		return nil, false
 	}
 	if !needFace {
-		return "", true
+		return []string{""}, true
 	}
-	if draft.bodyKey == "" {
-		return "", false
+	if target.bodyKey == "" {
+		return nil, false
 	}
-	if len(draft.faceKeys) > 0 && draft.faceKeys[0] != "" {
-		return draft.faceKeys[0], true
+	if len(target.faceKeys) > 0 && target.faceKeys[0] != "" {
+		return target.faceKeys, true
 	}
-	_, allFaces, err := e.resolveBodyTarget(draft.bodyKey)
+	_, allFaces, err := e.resolveBodyTarget(target.bodyKey)
 	if err != nil || len(allFaces) == 0 {
-		return "", false
+		return nil, false
 	}
-	return allFaces[0], true
+	return []string{allFaces[0]}, true
+}
+
+func (e *Engine) refreshBoundaryGlyphs() {
+	e.mu.Lock()
+	st, lcID, theme := e.studies.ActiveStudy(), e.activeLoadCaseID, e.themeKind
+	e.mu.Unlock()
+	lc := resolveTargetLoadCase(st, lcID)
+	if !hasRenderableBCs(st, lc) {
+		return
+	}
+	e.assembleAndDrawGlyphs(st, *lc, theme)
+}
+
+func hasRenderableBCs(st *model.Study, lc *model.LoadCase) bool {
+	return st != nil && lc != nil && len(st.Materials) > 0 && (len(lc.Constraints) > 0 || len(lc.Loads) > 0)
+}
+
+func (e *Engine) assembleAndDrawGlyphs(st *model.Study, lc model.LoadCase, theme types.ThemeKind) {
+	meshes, err := preview.FetchAssignedBodyMeshes(e.client, st)
+	if err != nil || len(meshes) == 0 {
+		return
+	}
+	grid, err := e.backend.Voxelize(voxel.DomainInput{
+		Meshes: meshes, PitchMM: max(st.Resolution.VoxelPitchMM(), 2.0), SymmetryPlanes: st.DesignSpace.SymmetryPlanes,
+	})
+	if err != nil {
+		return
+	}
+	alc, err := bc.AssembleLoadCase(grid, preview.IndexMeshesByKey(meshes), lc, st.Materials[0].DensityKgM3, bc.HostNormalEvaluator{Client: e.client})
+	if err != nil {
+		return
+	}
+	if err := bc.RenderBoundaryGlyphsWithTheme(e.client, grid, alc, theme); err != nil {
+		e.logger.Warn("generative: render boundary glyphs failed", "loadCase", lc.ID, "err", err)
+	}
 }

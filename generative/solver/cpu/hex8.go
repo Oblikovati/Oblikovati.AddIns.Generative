@@ -182,11 +182,13 @@ func ElementStrainEnergy(k0 *Stiffness24, corners [8]int32, u []float64) float64
 }
 
 func invert3x3(m [3][3]float64) ([3][3]float64, error) {
+	m1 := m[0][0]
+	m2 := m[0][0]*m[1][1] - m[0][1]*m[1][0]
 	det := m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1]) -
 		m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0]) +
 		m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0])
-	if det <= 1e-18 || math.IsNaN(det) {
-		return [3][3]float64{}, fmt.Errorf("cpu: non-positive-definite orthotropic compliance tensor (det=%e)", det)
+	if m1 <= 1e-18 || m2 <= 1e-18 || det <= 1e-18 || math.IsNaN(det) {
+		return [3][3]float64{}, fmt.Errorf("cpu: non-SPD orthotropic compliance tensor (minors m1=%e m2=%e det=%e; expected all > 1e-18)", m1, m2, det)
 	}
 	inv := 1.0 / det
 	return [3][3]float64{

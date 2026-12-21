@@ -19,13 +19,16 @@ import (
 //	res, err := dev.RunSIMPGPU(grid, loadCases, cfg)
 func (d *Device) RunSIMPGPU(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error) {
 	if grid == nil || len(loadCases) == 0 {
-		return nil, fmt.Errorf("gpu: RunSIMPGPU requires non-nil BrickGrid and >= 1 AssembledLoadCase")
+		return nil, fmt.Errorf("gpu: RunSIMPGPU got grid=%v loadCases=%d (expected non-nil BrickGrid and >= 1 AssembledLoadCase)", grid != nil, len(loadCases))
+	}
+	if cfg.Orthotropic != nil && cfg.YoungsMPa <= 0 {
+		cfg.YoungsMPa = cfg.Orthotropic.ExMPa
 	}
 	pipes, err := d.ensureSolverPipelines()
 	if err != nil {
 		return nil, err
 	}
-	k0, err := cpu.UnitHex8Stiffness(cfg.Poisson, grid.PitchMM)
+	k0, err := cpu.ResolveUnitStiffness(cfg, grid.PitchMM)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +59,10 @@ func (d *Device) uploadFilterBuffers(flt *cpu.ConicFilter) (*gpuFilterBuffers, e
 		rowPtr[i+1] = int32(len(cols))
 	}
 	fb := &gpuFilterBuffers{}
+	fail := func(err error) (*gpuFilterBuffers, error) {
+		d.freeHandles(fb.handles)
+		return nil, err
+	}
 	alloc := func(sz int) (BufferHandle, error) {
 		h, err := d.AllocBuffer(max(sz, 16))
 		if err == nil {
@@ -65,28 +72,28 @@ func (d *Device) uploadFilterBuffers(flt *cpu.ConicFilter) (*gpuFilterBuffers, e
 	}
 	var err error
 	if fb.bufRowPtr, err = alloc(len(rowPtr) * 4); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if fb.bufColIdx, err = alloc(len(cols) * 4); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if fb.bufWeights, err = alloc(len(wts) * 4); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if fb.bufRowSums, err = alloc(len(sums) * 4); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if err := d.UploadInt32(fb.bufRowPtr, rowPtr); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if err := d.UploadInt32(fb.bufColIdx, cols); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if err := d.UploadFloat32(fb.bufWeights, wts); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if err := d.UploadFloat32(fb.bufRowSums, sums); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	return fb, nil
 }
@@ -104,7 +111,7 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 	}
 	defer d.freeHandles(fb.handles)
 
-	frozen := collectPreserveMask(grid)
+	frozen := cpu.ActivePreserveFlags(grid)
 	nElem := len(frozen)
 	nDOF := len(grid.NodeCoords) * 3
 	volTarget := min(max(cfg.TargetVolFrac, 0.02), 0.98)
@@ -315,7 +322,7 @@ func (d *Device) executeGPUSIMPLoop(pipes solverPipelines, grid *voxel.BrickGrid
 			return nil, err
 		}
 
-		maxChg, volFrac := ocUpdateGPUHost(rho, frozen, f32SliceToF64(dc32), f32SliceToF64(dv32), flt, beta, cfg.Eta, volTarget, move)
+		maxChg, volFrac := cpu.BisectOCUpdate(rho, frozen, f32SliceToF64(dc32), f32SliceToF64(dv32), flt, beta, cfg.Eta, volTarget, move)
 		history = append(history, cpu.SIMPStepLog{
 			Step: step, Compliance: totalComp, VolFrac: volFrac, Beta: beta, MaxChange: maxChg, CGIterSum: totalIters,
 		})
@@ -346,12 +353,12 @@ func makeFilterOp(pipe PipelineHandle, fb *gpuFilterBuffers, bufSrc, bufDst Buff
 	binary.LittleEndian.PutUint32(pc[0:4], uint32(numElems))
 	binary.LittleEndian.PutUint32(pc[4:8], mode)
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{fb.bufRowPtr, fb.bufColIdx, fb.bufWeights, fb.bufRowSums, bufSrc, bufDst},
-		PushData: pc[:],
-		GroupX:   uint32((numElems + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{fb.bufRowPtr, fb.bufColIdx, fb.bufWeights, fb.bufRowSums, bufSrc, bufDst},
+		PushConstants: pc[:],
+		GroupX:        uint32((numElems + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -364,12 +371,12 @@ func makeHeavisideOp(pipe PipelineHandle, bufHat, bufFrozen, bufPhys, bufDPhys, 
 	binary.LittleEndian.PutUint32(pc[16:20], math.Float32bits(float32(eMin)))
 	binary.LittleEndian.PutUint32(pc[20:24], math.Float32bits(float32(penalty)))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{bufHat, bufFrozen, bufPhys, bufDPhys, bufMod, bufDEdPhys},
-		PushData: pc[:],
-		GroupX:   uint32((numElems + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{bufHat, bufFrozen, bufPhys, bufDPhys, bufMod, bufDEdPhys},
+		PushConstants: pc[:],
+		GroupX:        uint32((numElems + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
 }
 
@@ -380,58 +387,13 @@ func makeSensitivityOp(pipe PipelineHandle, bufK0, bufElems, bufU, bufDEdPhys, b
 	binary.LittleEndian.PutUint32(pc[8:12], math.Float32bits(float32(dfGrav[1])))
 	binary.LittleEndian.PutUint32(pc[12:16], math.Float32bits(float32(dfGrav[2])))
 	return DispatchOp{
-		Pipeline: pipe,
-		Buffers:  []BufferHandle{bufK0, bufElems, bufU, bufDEdPhys, bufDC},
-		PushData: pc[:],
-		GroupX:   uint32((numElems + 63) / 64),
-		GroupY:   1,
-		GroupZ:   1,
+		Pipeline:      pipe,
+		Buffers:       []BufferHandle{bufK0, bufElems, bufU, bufDEdPhys, bufDC},
+		PushConstants: pc[:],
+		GroupX:        uint32((numElems + 63) / 64),
+		GroupY:        1,
+		GroupZ:        1,
 	}
-}
-
-func ocUpdateGPUHost(rho []float64, frozen []bool, dc, dv []float64, flt *cpu.ConicFilter, beta, eta, targetVol, move float64) (float64, float64) {
-	n := len(rho)
-	lo, hi := 0.0, 1e9
-	cand := make([]float64, n)
-	hat := make([]float64, n)
-	var volFrac float64
-	for range 40 {
-		if hi-lo <= 1e-10*(lo+hi+1e-10) {
-			break
-		}
-		lmid := 0.5 * (lo + hi)
-		for i, old := range rho {
-			if frozen[i] {
-				cand[i] = 1.0
-				continue
-			}
-			be := max(-dc[i], 1e-15) / max(lmid*max(dv[i], 1e-12), 1e-30)
-			prop := old * math.Sqrt(be)
-			cand[i] = min(1.0, min(old+move, max(1e-3, max(old-move, prop))))
-		}
-		flt.Forward(cand, hat)
-		var sum float64
-		for i, h := range hat {
-			if frozen[i] {
-				sum += 1.0
-			} else {
-				p, _ := cpu.HeavisideProject(h, beta, eta)
-				sum += p
-			}
-		}
-		volFrac = sum / float64(max(n, 1))
-		if volFrac > targetVol {
-			lo = lmid
-		} else {
-			hi = lmid
-		}
-	}
-	var maxChg float64
-	for i, c := range cand {
-		maxChg = max(maxChg, math.Abs(c-rho[i]))
-		rho[i] = c
-	}
-	return maxChg, volFrac
 }
 
 func maxAbsSliceVal(s []float64, fallback float64) float64 {
@@ -446,16 +408,4 @@ func maxAbsSliceVal(s []float64, fallback float64) float64 {
 		return fallback
 	}
 	return m
-}
-
-func collectPreserveMask(grid *voxel.BrickGrid) []bool {
-	out := make([]bool, 0, grid.ActiveElementCount())
-	for bi := range grid.Bricks {
-		for _, f := range grid.Bricks[bi].Flags {
-			if voxel.IsSolidElement(f) {
-				out = append(out, f == voxel.FlagPreserve)
-			}
-		}
-	}
-	return out
 }
