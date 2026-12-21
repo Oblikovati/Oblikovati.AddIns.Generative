@@ -50,13 +50,13 @@ func buildRoleBVHs(meshes []*WeldedMesh) roleBVHSet {
 	return set
 }
 
-func classifyAllCandidateBricksCPU(origin [3]float64, pitch, band float64, dims [3]int, set roleBVHSet) []ClassifiedBrick {
-	hasStarters := len(set.starters) > 0
+func classifyAllCandidateBricksCPU(origin [3]float64, pitch, band float64, dims [3]int, set roleBVHSet, exactEnv bool) []ClassifiedBrick {
+	strictVoidOutside := len(set.starters) > 0 || exactEnv
 	var out []ClassifiedBrick
 	for bz := range dims[2] {
 		for by := range dims[1] {
 			for bx := range dims[0] {
-				cb := classifySingleBrickCPU(origin, pitch, band, BrickCoord{bx, by, bz}, set, hasStarters)
+				cb := classifySingleBrickCPU(origin, pitch, band, BrickCoord{bx, by, bz}, set, strictVoidOutside)
 				if brickHasActiveVoxels(cb.Flags) {
 					out = append(out, cb)
 				}

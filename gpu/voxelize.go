@@ -16,13 +16,14 @@ const voxelizeBricksPerChunk = 4096
 // PreparedVoxelScene holds pre-built SAH BVH buffers and domain bounds ready
 // for upload and GPU BVH/SDF voxelization (#7).
 type PreparedVoxelScene struct {
-	origin     [3]float64
-	pitchMM    float64
-	bandMM     float64
-	brickDims  [3]int
-	symmetry   []model.SymmetryPlane
-	packed     gpuPackedBVHs
-	candidates []voxel.BrickCoord
+	origin        [3]float64
+	pitchMM       float64
+	bandMM        float64
+	brickDims     [3]int
+	exactEnvelope bool
+	symmetry      []model.SymmetryPlane
+	packed        gpuPackedBVHs
+	candidates    []voxel.BrickCoord
 }
 
 // PrepareVoxelizerScene constructs the role SAH BVHs and candidate brick table
@@ -39,13 +40,14 @@ func PrepareVoxelizerScene(in voxel.DomainInput) (*PreparedVoxelScene, error) {
 		band = 3.0 * in.PitchMM
 	}
 	return &PreparedVoxelScene{
-		origin:     origin,
-		pitchMM:    in.PitchMM,
-		bandMM:     band,
-		brickDims:  brickDims,
-		symmetry:   in.SymmetryPlanes,
-		packed:     packRoleBVHsForGPU(in.Meshes),
-		candidates: candidateBrickCoords(brickDims),
+		origin:        origin,
+		pitchMM:       in.PitchMM,
+		bandMM:        band,
+		brickDims:     brickDims,
+		exactEnvelope: in.ExactEnvelope,
+		symmetry:      in.SymmetryPlanes,
+		packed:        packRoleBVHsForGPU(in.Meshes),
+		candidates:    candidateBrickCoords(brickDims),
 	}, nil
 }
 
@@ -141,7 +143,7 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 		if err := d.UploadInt32(bufCoords, coordWords[:len(batch)*4]); err != nil {
 			return nil, 0, 0, err
 		}
-		pc := encodeVoxelizePush(sc.origin, sc.pitchMM, sc.bandMM, sc.packed.starterRoot >= 0, len(batch), sc.packed.preserveRoot, sc.packed.obstacleRoot, sc.packed.starterRoot)
+		pc := encodeVoxelizePush(sc.origin, sc.pitchMM, sc.bandMM, sc.packed.starterRoot >= 0 || sc.exactEnvelope, len(batch), sc.packed.preserveRoot, sc.packed.obstacleRoot, sc.packed.starterRoot)
 		op := DispatchOp{
 			Pipeline: pipe,
 			Buffers:  []BufferHandle{bufBounds, bufMeta, bufTris, bufCoords, bufFlags, bufPhi},

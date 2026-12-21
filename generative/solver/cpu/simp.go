@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cpu
+
+import (
+	"fmt"
+	"math"
+
+	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/voxel"
+)
+
+// SIMPConfig controls modified SIMP + conic filter + Heaviside continuation + OC (#9, #10).
+type SIMPConfig struct {
+	YoungsMPa      float64
+	EminRatio      float64
+	Poisson        float64
+	Penalty        float64
+	FilterRadiusMM float64
+	TargetVolFrac  float64
+	MaxSteps       int
+	MoveLimit      float64
+	BetaStart      float64
+	BetaMax        float64
+	BetaPeriod     int
+	Eta            float64
+	Solve          SolveConfig
+}
+
+// DefaultSIMPConfig returns standard modified-SIMP topology optimization parameters.
+//
+//	cfg := cpu.DefaultSIMPConfig(68900, 0.33, 0.35)
+func DefaultSIMPConfig(youngsMPa, poisson, volFrac float64) SIMPConfig {
+	return SIMPConfig{
+		YoungsMPa:      youngsMPa,
+		EminRatio:      1e-6,
+		Poisson:        poisson,
+		Penalty:        3.0,
+		FilterRadiusMM: 3.0,
+		TargetVolFrac:  volFrac,
+		MaxSteps:       30,
+		MoveLimit:      0.20,
+		BetaStart:      1.0,
+		BetaMax:        8.0,
+		BetaPeriod:     10,
+		Eta:            0.50,
+		Solve:          DefaultSolveConfig(),
+	}
+}
+
+// SIMPStepLog records objective compliance, volume fraction, and MGCG iterations at one step.
+type SIMPStepLog struct {
+	Step       int
+	Compliance float64
+	VolFrac    float64
+	Beta       float64
+	MaxChange  float64
+	CGIterSum  int
+}
+
+// SIMPResult captures the converged physical densities, displacements, and history (#9).
+type SIMPResult struct {
+	DesignRho      []float64
+	FilteredRho    []float64
+	PhysicalRho    []float64
+	Displacements  [][]float64
+	History        []SIMPStepLog
+	FrozenPreserve []bool
+}
+
+// FilterNeighbor is one deterministic conic-filter stencil entry (Index, normalized Weight).
+type FilterNeighbor struct {
+	Elem int32
+	W    float64
+}
+
+// ConicFilter precomputes deterministic 3D conic density filter weights w_ij = max(0, r_min - dist_ij) (#9).
+type ConicFilter struct {
+	Rows    [][]FilterNeighbor
+	RowSums []float64
+}
+
+// BuildConicFilter constructs the normalized 3D conic filter over active elements in grid (#9).
+//
+//	flt := cpu.BuildConicFilter(grid, 3.0)
+func BuildConicFilter(grid *voxel.BrickGrid, rMinMM float64) *ConicFilter {
+	nElem := grid.ActiveElementCount()
+	centers := activeElementCenters(grid)
+	rMin := max(rMinMM, grid.PitchMM*1.01)
+	cell := rMin
+	buckets := make(map[[3]int][]int32, nElem/8+1)
+	for i, c := range centers {
+		k := [3]int{int(math.Floor(c[0] / cell)), int(math.Floor(c[1] / cell)), int(math.Floor(c[2] / cell))}
+		buckets[k] = append(buckets[k], int32(i))
+	}
+	rows := make([][]FilterNeighbor, nElem)
+	sums := make([]float64, nElem)
+	for i, ci := range centers {
+		rows[i], sums[i] = gatherConicRow(ci, rMin, cell, centers, buckets)
+	}
+	return &ConicFilter{Rows: rows, RowSums: sums}
+}
+
+func gatherConicRow(ci [3]float64, rMin, cell float64, centers [][3]float64, buckets map[[3]int][]int32) ([]FilterNeighbor, float64) {
+	bx, by, bz := int(math.Floor(ci[0]/cell)), int(math.Floor(ci[1]/cell)), int(math.Floor(ci[2]/cell))
+	var row []FilterNeighbor
+	var sum float64
+	for dz := -1; dz <= 1; dz++ {
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				for _, j := range buckets[[3]int{bx + dx, by + dy, bz + dz}] {
+					cj := centers[j]
+					dist := math.Sqrt((ci[0]-cj[0])*(ci[0]-cj[0]) + (ci[1]-cj[1])*(ci[1]-cj[1]) + (ci[2]-cj[2])*(ci[2]-cj[2]))
+					if w := rMin - dist; w > 0 {
+						row = append(row, FilterNeighbor{Elem: j, W: w})
+						sum += w
+					}
+				}
+			}
+		}
+	}
+	sortFilterRow(row)
+	return row, sum
+}
+
+func sortFilterRow(row []FilterNeighbor) {
+	for i := 1; i < len(row); i++ {
+		v := row[i]
+		j := i - 1
+		for j >= 0 && row[j].Elem > v.Elem {
+			row[j+1] = row[j]
+			j--
+		}
+		row[j+1] = v
+	}
+}
+
+// Forward applies rho_hat_i = (sum_j w_ij rho_j) / (sum_j w_ij).
+//
+//	flt.Forward(rho, rhoHat)
+func (f *ConicFilter) Forward(src, dst []float64) {
+	for i, row := range f.Rows {
+		var s float64
+		for _, nb := range row {
+			s += nb.W * src[nb.Elem]
+		}
+		dst[i] = s / f.RowSums[i]
+	}
+}
+
+// Adjoint applies chain-rule filter transpose: out_j = sum_i (w_ij / sum_k w_ik) in_i.
+// Since w_ij = w_ji, row j contains the exact symmetric neighbors i!
+//
+//	flt.Adjoint(dPhys, dRho)
+func (f *ConicFilter) Adjoint(src, dst []float64) {
+	for j, row := range f.Rows {
+		var s float64
+		for _, nb := range row {
+			s += (nb.W / f.RowSums[nb.Elem]) * src[nb.Elem]
+		}
+		dst[j] = s
+	}
+}
+
+// HeavisideProject applies the smooth threshold projection (Wang, Lazarov & Sigmund 2011)
+// returning projected physical density rho_tilde and derivative d(rho_tilde)/d(rho_hat) (#9).
+//
+//	phys, deriv := cpu.HeavisideProject(0.4, 4.0, 0.5)
+func HeavisideProject(rhoHat, beta, eta float64) (float64, float64) {
+	thEta := math.Tanh(beta * eta)
+	denom := thEta + math.Tanh(beta*(1.0-eta))
+	arg := beta * (rhoHat - eta)
+	th := math.Tanh(arg)
+	sech2 := 1.0 - th*th
+	return (thEta + th) / denom, (beta * sech2) / denom
+}
+
+// ModifiedSIMPModulus returns E(rho_tilde) = E_min + rho_tilde^p * (E0 - E_min) and dE/d(rho_tilde).
+//
+//	eMod, dEdRho := cpu.ModifiedSIMPModulus(0.5, 68900, 68900*1e-6, 3.0)
+func ModifiedSIMPModulus(rhoTilde, e0, eMin, penalty float64) (float64, float64) {
+	rp := math.Pow(max(rhoTilde, 0), penalty)
+	drp := penalty * math.Pow(max(rhoTilde, 1e-12), penalty-1.0)
+	return eMin + rp*(e0-eMin), drp * (e0 - eMin)
+}
+
+// RunSIMP executes the deterministic multi-load-case modified-SIMP + conic filter +
+// beta-Heaviside continuation + Optimality Criteria topology optimization loop (#9).
+//
+//	res, err := cpu.RunSIMP(grid, loadCases, cfg)
+func RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg SIMPConfig) (*SIMPResult, error) {
+	if grid == nil || len(loadCases) == 0 {
+		return nil, fmt.Errorf("cpu: RunSIMP requires non-nil BrickGrid and >= 1 AssembledLoadCase")
+	}
+	k0, err := UnitHex8Stiffness(cfg.Poisson, grid.PitchMM)
+	if err != nil {
+		return nil, err
+	}
+	flt := BuildConicFilter(grid, cfg.FilterRadiusMM)
+	return executeSIMPLoop(grid, k0, flt, loadCases, cfg)
+}

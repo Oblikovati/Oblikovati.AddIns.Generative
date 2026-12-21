@@ -32,24 +32,112 @@ func findFaceTargetNodes(grid *voxel.BrickGrid, mesh *voxel.WeldedMesh, bodyID, 
 	return matches, samples, nil
 }
 
+var triQuadratureBary = [6][3]float64{
+	{0.445948490915965, 0.445948490915965, 0.108103018168070},
+	{0.445948490915965, 0.108103018168070, 0.445948490915965},
+	{0.108103018168070, 0.445948490915965, 0.445948490915965},
+	{0.091576213509771, 0.091576213509771, 0.816847572980459},
+	{0.091576213509771, 0.816847572980459, 0.091576213509771},
+	{0.816847572980459, 0.091576213509771, 0.091576213509771},
+}
+
+var triQuadratureWeights = [6]float64{
+	0.223381589678011, 0.223381589678011, 0.223381589678011,
+	0.109951743655322, 0.109951743655322, 0.109951743655322,
+}
+
 func matchFaceSamplesToGridNodes(grid *voxel.BrickGrid, samples []voxel.FaceSample) []faceNodeMatch {
 	index := buildSpatialNodeLookup(grid)
-	tol := 1.15 * math.Sqrt(3.0) * grid.PitchMM
 	accArea := make(map[int32]float64)
 	accNorm := make(map[int32][3]float64)
 	for _, s := range samples {
-		// Quadrature over centroid + 3 vertices distributes tributary area smoothly across hex8 face nodes.
-		pts := [4][3]float64{s.CentroidMM, s.VertsMM[0], s.VertsMM[1], s.VertsMM[2]}
-		w := [4]float64{0.40 * s.AreaMM2, 0.20 * s.AreaMM2, 0.20 * s.AreaMM2, 0.20 * s.AreaMM2}
-		for q, pt := range pts {
-			nid := index.nearestWithin(grid, pt, tol)
-			if nid >= 0 {
-				accArea[nid] += w[q]
-				accNorm[nid] = addVec(accNorm[nid], scaleVec(s.Normal, w[q]))
+		nSub := max(1, int(math.Ceil(math.Sqrt(s.AreaMM2)/(0.75*grid.PitchMM))))
+		subdivideAndProjectTriangle(grid, index, s, nSub, accArea, accNorm)
+	}
+	return finalizeFaceMatches(accArea, accNorm)
+}
+
+func subdivideAndProjectTriangle(grid *voxel.BrickGrid, index spatialNodeLookup, s voxel.FaceSample, n int, accArea map[int32]float64, accNorm map[int32][3]float64) {
+	v0, v1, v2 := s.VertsMM[0], s.VertsMM[1], s.VertsMM[2]
+	subArea := s.AreaMM2 / float64(n*n)
+	invN := 1.0 / float64(n)
+	for i := range n {
+		for j := range n - i {
+			a := baryPoint(v0, v1, v2, float64(i)*invN, float64(j)*invN)
+			b := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j)*invN)
+			c := baryPoint(v0, v1, v2, float64(i)*invN, float64(j+1)*invN)
+			projectSubTriGauss(grid, index, a, b, c, subArea, s.Normal, accArea, accNorm)
+			if i+j+1 < n {
+				d := baryPoint(v0, v1, v2, float64(i+1)*invN, float64(j+1)*invN)
+				projectSubTriGauss(grid, index, b, d, c, subArea, s.Normal, accArea, accNorm)
 			}
 		}
 	}
-	return finalizeFaceMatches(accArea, accNorm)
+}
+
+func baryPoint(v0, v1, v2 [3]float64, u, v float64) [3]float64 {
+	w := 1.0 - u - v
+	return [3]float64{
+		w*v0[0] + u*v1[0] + v*v2[0],
+		w*v0[1] + u*v1[1] + v*v2[1],
+		w*v0[2] + u*v1[2] + v*v2[2],
+	}
+}
+
+func projectSubTriGauss(grid *voxel.BrickGrid, index spatialNodeLookup, a, b, c [3]float64, area float64, normal [3]float64, accArea map[int32]float64, accNorm map[int32][3]float64) {
+	tol := 1.15 * math.Sqrt(3.0) * grid.PitchMM
+	for q, l := range triQuadratureBary {
+		pt := [3]float64{
+			l[0]*a[0] + l[1]*b[0] + l[2]*c[0],
+			l[0]*a[1] + l[1]*b[1] + l[2]*c[1],
+			l[0]*a[2] + l[1]*b[2] + l[2]*c[2],
+		}
+		qw := area * triQuadratureWeights[q]
+		if !distributeTrilinearToCell(grid, index, pt, qw, normal, accArea, accNorm) {
+			if nid := index.nearestWithin(grid, pt, tol); nid >= 0 {
+				accArea[nid] += qw
+				accNorm[nid] = addVec(accNorm[nid], scaleVec(normal, qw))
+			}
+		}
+	}
+}
+
+func distributeTrilinearToCell(grid *voxel.BrickGrid, index spatialNodeLookup, pt [3]float64, qw float64, normal [3]float64, accArea map[int32]float64, accNorm map[int32][3]float64) bool {
+	ids, ws, wSum := evalCellTrilinearWeights(grid, index, pt)
+	if wSum <= 1e-9 {
+		return false
+	}
+	for c, nid := range ids {
+		if nid >= 0 && ws[c] > 0 {
+			a := qw * (ws[c] / wSum)
+			accArea[nid] += a
+			accNorm[nid] = addVec(accNorm[nid], scaleVec(normal, a))
+		}
+	}
+	return true
+}
+
+func evalCellTrilinearWeights(grid *voxel.BrickGrid, index spatialNodeLookup, pt [3]float64) ([8]int32, [8]float64, float64) {
+	ux := min(max((pt[0]-grid.OriginMM[0])/grid.PitchMM, 0), float64(grid.VoxelDims[0]))
+	uy := min(max((pt[1]-grid.OriginMM[1])/grid.PitchMM, 0), float64(grid.VoxelDims[1]))
+	uz := min(max((pt[2]-grid.OriginMM[2])/grid.PitchMM, 0), float64(grid.VoxelDims[2]))
+	ix, iy, iz := min(int(math.Floor(ux)), grid.VoxelDims[0]-1), min(int(math.Floor(uy)), grid.VoxelDims[1]-1), min(int(math.Floor(uz)), grid.VoxelDims[2]-1)
+	return evalCornerWeights(index, ix, iy, iz, ux-float64(ix), uy-float64(iy), uz-float64(iz))
+}
+
+func evalCornerWeights(index spatialNodeLookup, ix, iy, iz int, tx, ty, tz float64) ([8]int32, [8]float64, float64) {
+	var ids [8]int32
+	var ws [8]float64
+	var sum float64
+	for c := range 8 {
+		ox, oy, oz := c&1, (c>>1)&1, (c>>2)&1
+		w := ((1-float64(ox))*(1-tx) + float64(ox)*tx) * ((1-float64(oy))*(1-ty) + float64(oy)*ty) * ((1-float64(oz))*(1-tz) + float64(oz)*tz)
+		ids[c] = index.exactGridNode(ix+ox, iy+oy, iz+oz)
+		if ids[c] >= 0 && w > 1e-12 {
+			ws[c], sum = w, sum+w
+		}
+	}
+	return ids, ws, sum
 }
 
 func finalizeFaceMatches(accArea map[int32]float64, accNorm map[int32][3]float64) []faceNodeMatch {
@@ -67,17 +155,30 @@ func finalizeFaceMatches(accArea map[int32]float64, accNorm map[int32][3]float64
 
 type spatialNodeLookup struct {
 	buckets map[[3]int][]int32
+	exact   map[[3]int]int32
 	cellMM  float64
 }
 
 func buildSpatialNodeLookup(grid *voxel.BrickGrid) spatialNodeLookup {
 	cell := max(grid.PitchMM*2.0, 1e-3)
 	b := make(map[[3]int][]int32, len(grid.NodeCoords)/4+1)
+	ex := make(map[[3]int]int32, len(grid.NodeCoords))
 	for i, pt := range grid.NodeCoords {
 		k := [3]int{int(math.Floor(pt[0] / cell)), int(math.Floor(pt[1] / cell)), int(math.Floor(pt[2] / cell))}
 		b[k] = append(b[k], int32(i))
+		gx := int(math.Round((pt[0] - grid.OriginMM[0]) / grid.PitchMM))
+		gy := int(math.Round((pt[1] - grid.OriginMM[1]) / grid.PitchMM))
+		gz := int(math.Round((pt[2] - grid.OriginMM[2]) / grid.PitchMM))
+		ex[[3]int{gx, gy, gz}] = int32(i)
 	}
-	return spatialNodeLookup{buckets: b, cellMM: cell}
+	return spatialNodeLookup{buckets: b, exact: ex, cellMM: cell}
+}
+
+func (s spatialNodeLookup) exactGridNode(gx, gy, gz int) int32 {
+	if id, ok := s.exact[[3]int{gx, gy, gz}]; ok {
+		return id
+	}
+	return -1
 }
 
 func (s spatialNodeLookup) nearestWithin(grid *voxel.BrickGrid, pt [3]float64, maxDist float64) int32 {

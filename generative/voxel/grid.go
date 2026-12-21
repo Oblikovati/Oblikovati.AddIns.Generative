@@ -79,10 +79,13 @@ type BrickGrid struct {
 }
 
 // DomainInput bundles welded role meshes, voxel pitch, and symmetry planes for discretization.
+// When ExactEnvelope is true (or StartingShape meshes are present), zero implicit
+// bounding padding is added and voxels outside all Preserves/StartingShapes are FlagVoid.
 type DomainInput struct {
 	Meshes         []*WeldedMesh
 	PitchMM        float64
 	PaddingMM      float64
+	ExactEnvelope  bool
 	NarrowBandMM   float64
 	SymmetryPlanes []model.SymmetryPlane
 }
@@ -120,7 +123,7 @@ func ComputeDomainBounds(in DomainInput) ([3]float64, [3]int, error) {
 	if !ok {
 		return [3]float64{}, [3]int{}, fmt.Errorf("voxel: DomainInput has no Preserve or StartingShape meshes")
 	}
-	pad := effectivePadding(in.PaddingMM, in.PitchMM, hasSeed)
+	pad := effectivePadding(in.PaddingMM, in.PitchMM, hasSeed || in.ExactEnvelope)
 	return padAndSizeBrickBounds(lo, hi, pad, in.PitchMM)
 }
 
@@ -157,7 +160,7 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 		band = 3.0 * in.PitchMM
 	}
 	roleBVHs := buildRoleBVHs(in.Meshes)
-	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs)
+	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs, in.ExactEnvelope)
 	return AssembleSparseGrid(origin, in.PitchMM, brickDims, candidates, in.SymmetryPlanes), nil
 }
 
