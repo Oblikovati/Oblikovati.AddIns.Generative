@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/engine"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/space"
@@ -90,6 +91,17 @@ func TestEngineInteractiveEnvironmentAndTaskPanels(t *testing.T) {
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryKind, Value: "cyclic"}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: space.CtrlSymmetryOrder, Value: "6"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskSymmetryID, Accepted: true}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlConstraintKind, Value: "pin"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinRadial, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinAxial, Value: "true"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlPinTangent, Value: "false"}))
+	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskConstraintID, Accepted: true}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadKind, Value: "bearing"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadMag, Value: "2500"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirX, Value: "1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirY, Value: "0"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: bc.CtrlLoadDirZ, Value: "-1"}))
+	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: bc.TaskLoadID, Accepted: true}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlPreCheckTable, Value: "BC_NOT_ON_PRESERVE:0:B1"}))
 	send(json.Marshal(wire.TaskPanelClosedEvent{Type: wire.EventTaskPanelClosed, ID: space.TaskAssignRoleID, Accepted: false}))
 	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlResolution, Value: "fine"}))

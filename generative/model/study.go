@@ -171,24 +171,50 @@ type DesignSpace struct {
 
 // StructuralConstraint binds a displacement boundary condition to a Preserve face key.
 type StructuralConstraint struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Kind    ConstraintKind `json:"kind"`
-	BodyID  string         `json:"bodyId"`
-	FaceKey string         `json:"faceKey"`
-	Stale   bool           `json:"stale,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Kind          ConstraintKind `json:"kind"`
+	BodyID        string         `json:"bodyId"`
+	FaceKey       string         `json:"faceKey"`
+	LockRadial    *bool          `json:"lockRadial,omitempty"`
+	LockAxial     *bool          `json:"lockAxial,omitempty"`
+	LockTangent   *bool          `json:"lockTangent,omitempty"`
+	AxisOriginMM  types.Vector   `json:"axisOriginMm,omitempty"`
+	AxisDir       types.Vector   `json:"axisDir,omitempty"`
+	RemotePointMM types.Vector   `json:"remotePointMm,omitempty"`
+	LockRotations *bool          `json:"lockRotations,omitempty"`
+	Stale         bool           `json:"stale,omitempty"`
+}
+
+// PinLocks resolves the {Radial, Axial, Tangential} lock booleans on a Pin constraint,
+// defaulting to Fusion's standard pin support (Radial=true, Axial=true, Tangential=false).
+//
+//	rad, ax, tan := c.PinLocks()
+func (c StructuralConstraint) PinLocks() (radial, axial, tangential bool) {
+	radial, axial = true, true
+	if c.LockRadial != nil {
+		radial = *c.LockRadial
+	}
+	if c.LockAxial != nil {
+		axial = *c.LockAxial
+	}
+	if c.LockTangent != nil {
+		tangential = *c.LockTangent
+	}
+	return radial, axial, tangential
 }
 
 // StructuralLoad binds a mechanical load to a Preserve face key or global body.
 type StructuralLoad struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	Kind      LoadKind     `json:"kind"`
-	BodyID    string       `json:"bodyId,omitempty"`
-	FaceKey   string       `json:"faceKey,omitempty"`
-	Magnitude float64      `json:"magnitude"`
-	Direction types.Vector `json:"direction"`
-	Stale     bool         `json:"stale,omitempty"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Kind          LoadKind     `json:"kind"`
+	BodyID        string       `json:"bodyId,omitempty"`
+	FaceKey       string       `json:"faceKey,omitempty"`
+	Magnitude     float64      `json:"magnitude"`
+	Direction     types.Vector `json:"direction"`
+	RemotePointMM types.Vector `json:"remotePointMm,omitempty"`
+	Stale         bool         `json:"stale,omitempty"`
 }
 
 // LoadCase pairs structural constraints and loads evaluated together in FEA.

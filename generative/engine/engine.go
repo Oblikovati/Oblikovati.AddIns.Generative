@@ -21,13 +21,20 @@ const eventQueueDepth = 64
 
 // prepDraft holds active TaskPanel draft inputs while a floating dialog is open.
 type prepDraft struct {
-	role        model.BodyRole
-	bodyKey     string
-	faceKeys    []string
-	offsetMM    float64
-	symKind     model.SymmetryKind
-	symRef      string
-	cyclicOrder int
+	role           model.BodyRole
+	bodyKey        string
+	faceKeys       []string
+	offsetMM       float64
+	symKind        model.SymmetryKind
+	symRef         string
+	cyclicOrder    int
+	constraintKind model.ConstraintKind
+	pinRadial      bool
+	pinAxial       bool
+	pinTangent     bool
+	loadKind       model.LoadKind
+	loadMag        float64
+	loadDir        [3]float64
 }
 
 // Engine owns the active Generative Design session, study set, host client,
@@ -54,6 +61,20 @@ func NewEngine(caller client.Caller) *Engine {
 	return NewEngineWithLogger(caller, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 }
 
+func defaultPrepDraft() prepDraft {
+	return prepDraft{
+		offsetMM:       2.0,
+		symKind:        model.SymmetryPlanar,
+		cyclicOrder:    4,
+		constraintKind: model.ConstraintFixed,
+		pinRadial:      true,
+		pinAxial:       true,
+		loadKind:       model.LoadForce,
+		loadMag:        1000.0,
+		loadDir:        [3]float64{0, 0, -1},
+	}
+}
+
 // NewEngineWithLogger constructs an Engine with an injected structured JSON logger.
 //
 //	eng := engine.NewEngineWithLogger(caller, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -64,7 +85,7 @@ func NewEngineWithLogger(caller client.Caller, logger *slog.Logger) *Engine {
 	e := &Engine{
 		client:  client.New(caller),
 		logger:  logger,
-		draft:   prepDraft{offsetMM: 2.0, symKind: model.SymmetryPlanar, cyclicOrder: 4},
+		draft:   defaultPrepDraft(),
 		eventCh: make(chan []byte, eventQueueDepth),
 		doneCh:  make(chan struct{}),
 		studies: model.NewDefaultStudySet(),

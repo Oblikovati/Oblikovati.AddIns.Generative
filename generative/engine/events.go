@@ -10,6 +10,7 @@ import (
 
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
@@ -126,7 +127,18 @@ func (e *Engine) executeSpaceOrNavCommand(cmdID string) error {
 		return e.startRolePick(model.RoleStartingShape)
 	case ui.CmdAddSymmetry:
 		return space.ShowSymmetryPanel(e.client, e.activeStudy())
-	case ui.CmdAddConstraint, ui.CmdAddLoad, ui.CmdCriteria, ui.CmdExplore:
+	default:
+		return e.executeConditionsOrNavCommand(cmdID)
+	}
+}
+
+func (e *Engine) executeConditionsOrNavCommand(cmdID string) error {
+	switch cmdID {
+	case ui.CmdAddConstraint:
+		return bc.ShowConstraintPanel(e.client)
+	case ui.CmdAddLoad:
+		return bc.ShowLoadPanel(e.client)
+	case ui.CmdCriteria, ui.CmdExplore:
 		return e.syncWorkbench()
 	case ui.CmdFinish:
 		_, err := e.client.UI().ActivateParallelEnvironment("")
@@ -196,8 +208,19 @@ func (e *Engine) applyAcceptedTaskPanel(panelID string) {
 		e.applyOffsetDraft(st, draft)
 	case space.TaskSimplifyID:
 		e.applySimplifyDraft(draft)
+	default:
+		e.applySymmetryOrBCDraft(panelID, st, draft)
+	}
+}
+
+func (e *Engine) applySymmetryOrBCDraft(panelID string, st *model.Study, draft prepDraft) {
+	switch panelID {
 	case space.TaskSymmetryID:
 		e.applySymmetryDraft(st, draft)
+	case bc.TaskConstraintID:
+		e.applyConstraintDraft(st, draft)
+	case bc.TaskLoadID:
+		e.applyLoadDraft(st, draft)
 	}
 }
 
@@ -311,7 +334,7 @@ func (e *Engine) handleStringPanelControl(ev wire.PanelValueChangedEvent) bool {
 		e.draft.symKind = model.SymmetryKind(ev.Value)
 		e.mu.Unlock()
 	default:
-		return false
+		return e.handleBCPanelStringControl(ev)
 	}
 	return true
 }
@@ -351,7 +374,7 @@ func (e *Engine) applyDraftNumericEdit(ctrlID string, val float64) bool {
 	case space.CtrlSymmetryOrder:
 		e.draft.cyclicOrder = int(val)
 	default:
-		return false
+		return e.applyBCDraftNumericEdit(ctrlID, val)
 	}
 	return true
 }
