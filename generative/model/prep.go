@@ -14,7 +14,6 @@ const (
 	// MaxSymmetryPlanes limits mirror symmetry to three mutually orthogonal planes.
 	MaxSymmetryPlanes = 3
 	orthoDotTol       = 1e-3
-	zeroNormTol       = 1e-9
 )
 
 // RoleStyle describes the theme-aware semantic viewport appearance for a BodyRole (#5).
@@ -44,42 +43,35 @@ func StyleForRole(role BodyRole) RoleStyle {
 	}
 }
 
-// AssignBodyRole assigns or updates a CAD body's role in a study without
+// AssignBodyRole assigns or updates a CAD body's role in the study without
 // mutating host CAD geometry. Assigning RoleUnassigned removes the body.
 //
-//	err := model.AssignBodyRole(study, "BODY_1", "MountBoss", model.RolePreserve)
-func AssignBodyRole(study *Study, bodyID, name string, role BodyRole) error {
-	if study == nil || bodyID == "" {
-		return fmt.Errorf("model: AssignBodyRole requires non-nil study and non-empty bodyID (got bodyID=%q)", bodyID)
+//	err := study.AssignBodyRole("BODY_1", "MountBoss", model.RolePreserve)
+func (st *Study) AssignBodyRole(bodyID, name string, role BodyRole) error {
+	if bodyID == "" {
+		return fmt.Errorf("model: AssignBodyRole got empty bodyID (expected non-empty CAD body key)")
 	}
 	if !isValidRole(role) {
 		return fmt.Errorf("model: unknown body role %q (expected unassigned|preserve|obstacle|startingShape|fluidPath)", role)
 	}
 	if role == RoleUnassigned {
-		removeBodyAssignment(study, bodyID)
+		st.DesignSpace.removeBody(bodyID)
 		return nil
 	}
-	upsertBodyAssignment(study, bodyID, name, role)
+	st.DesignSpace.upsertBody(bodyID, name, role)
 	return nil
 }
 
 // SetObstacleOffset updates the non-negative keep-out clearance (mm) on an
 // assigned Obstacle body.
 //
-//	err := model.SetObstacleOffset(study, "BODY_2", 3.5)
-func SetObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
-	if study == nil {
-		return fmt.Errorf("model: nil study (expected non-nil *Study)")
-	}
+//	err := study.SetObstacleOffset("BODY_2", 3.5)
+func (st *Study) SetObstacleOffset(bodyID string, offsetMM float64) error {
 	if offsetMM < 0 || math.IsNaN(offsetMM) || math.IsInf(offsetMM, 0) {
 		return fmt.Errorf("model: invalid obstacle offset %v mm (expected finite value >= 0)", offsetMM)
 	}
-	return applyObstacleOffset(study, bodyID, offsetMM)
-}
-
-func applyObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
-	for i := range study.DesignSpace.Bodies {
-		b := &study.DesignSpace.Bodies[i]
+	for i := range st.DesignSpace.Bodies {
+		b := &st.DesignSpace.Bodies[i]
 		if b.BodyID != bodyID {
 			continue
 		}
@@ -89,67 +81,82 @@ func applyObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
 		b.ObstacleOffset = offsetMM
 		return nil
 	}
-	return fmt.Errorf("model: body %q is not assigned in study %q", bodyID, study.ID)
+	return fmt.Errorf("model: body %q is not assigned in study %q", bodyID, st.ID)
 }
 
 // AddSymmetryPlane registers a normalized planar mirror or cyclic symmetry
 // constraint on the study. Up to three mutually orthogonal planar planes are allowed.
 //
-//	err := model.AddSymmetryPlane(study, model.SymmetryPlane{ID: "SYM_X", Name: "YZ", Normal: model.Vec3{X: 1}})
-func AddSymmetryPlane(study *Study, plane SymmetryPlane) error {
-	if study == nil || plane.ID == "" {
-		return fmt.Errorf("model: AddSymmetryPlane requires non-nil study and non-empty plane ID")
+//	err := study.AddSymmetryPlane(model.SymmetryPlane{ID: "SYM_X", Name: "YZ"}, types.Vector{X: 1})
+func (st *Study) AddSymmetryPlane(plane SymmetryPlane, rawNormal types.Vector) error {
+	if plane.ID == "" {
+		return fmt.Errorf("model: AddSymmetryPlane got empty ID in study %q (expected non-empty plane ID)", st.ID)
 	}
+	unit, err := types.NewUnitVector(rawNormal.X, rawNormal.Y, rawNormal.Z)
+	if err != nil {
+		return fmt.Errorf("model: invalid symmetry normal %+v: %w", rawNormal, err)
+	}
+	plane.Normal = unit
 	if plane.Kind == SymmetryCyclic {
-		return addCyclicSymmetry(study, plane)
+		return st.DesignSpace.addCyclicSymmetry(plane)
 	}
-	return addPlanarSymmetry(study, plane)
-}
-
-func addPlanarSymmetry(study *Study, plane SymmetryPlane) error {
-	if countPlanarPlanes(study.DesignSpace.SymmetryPlanes) >= MaxSymmetryPlanes {
-		return fmt.Errorf("model: study already has %d planar symmetry planes (max %d)", MaxSymmetryPlanes, MaxSymmetryPlanes)
-	}
-	unit, err := normalizeVec3(plane.Normal)
-	if err != nil {
-		return err
-	}
-	if err := checkOrthogonal(study.DesignSpace.SymmetryPlanes, unit); err != nil {
-		return err
-	}
-	plane.Kind = SymmetryPlanar
-	plane.Normal = unit
-	study.DesignSpace.SymmetryPlanes = append(study.DesignSpace.SymmetryPlanes, plane)
-	return nil
-}
-
-func addCyclicSymmetry(study *Study, plane SymmetryPlane) error {
-	if plane.CyclicOrder < 2 {
-		return fmt.Errorf("model: cyclic symmetry order %d must be >= 2", plane.CyclicOrder)
-	}
-	unit, err := normalizeVec3(plane.Normal)
-	if err != nil {
-		return err
-	}
-	plane.Normal = unit
-	study.DesignSpace.SymmetryPlanes = append(study.DesignSpace.SymmetryPlanes, plane)
-	return nil
+	return st.DesignSpace.addPlanarSymmetry(plane)
 }
 
 // RemoveSymmetryPlane removes a symmetry plane by ID, returning true if found.
 //
-//	removed := model.RemoveSymmetryPlane(study, "SYM_X")
-func RemoveSymmetryPlane(study *Study, planeID string) bool {
-	if study == nil {
-		return false
-	}
-	for i, p := range study.DesignSpace.SymmetryPlanes {
+//	removed := study.RemoveSymmetryPlane("SYM_X")
+func (st *Study) RemoveSymmetryPlane(planeID string) bool {
+	for i, p := range st.DesignSpace.SymmetryPlanes {
 		if p.ID == planeID {
-			study.DesignSpace.SymmetryPlanes = slices.Delete(study.DesignSpace.SymmetryPlanes, i, i+1)
+			st.DesignSpace.SymmetryPlanes = slices.Delete(st.DesignSpace.SymmetryPlanes, i, i+1)
 			return true
 		}
 	}
 	return false
+}
+
+func (ds *DesignSpace) addPlanarSymmetry(plane SymmetryPlane) error {
+	if countPlanarPlanes(ds.SymmetryPlanes) >= MaxSymmetryPlanes {
+		return fmt.Errorf("model: study already has %d planar symmetry planes (max %d)", MaxSymmetryPlanes, MaxSymmetryPlanes)
+	}
+	if err := checkOrthogonal(ds.SymmetryPlanes, plane.Normal); err != nil {
+		return err
+	}
+	plane.Kind = SymmetryPlanar
+	ds.SymmetryPlanes = append(ds.SymmetryPlanes, plane)
+	return nil
+}
+
+func (ds *DesignSpace) addCyclicSymmetry(plane SymmetryPlane) error {
+	if plane.CyclicOrder < 2 {
+		return fmt.Errorf("model: cyclic symmetry order %d must be >= 2", plane.CyclicOrder)
+	}
+	ds.SymmetryPlanes = append(ds.SymmetryPlanes, plane)
+	return nil
+}
+
+func (ds *DesignSpace) removeBody(bodyID string) {
+	for i, b := range ds.Bodies {
+		if b.BodyID == bodyID {
+			ds.Bodies = slices.Delete(ds.Bodies, i, i+1)
+			return
+		}
+	}
+}
+
+func (ds *DesignSpace) upsertBody(bodyID, name string, role BodyRole) {
+	for i := range ds.Bodies {
+		if ds.Bodies[i].BodyID == bodyID {
+			ds.Bodies[i].Name = name
+			ds.Bodies[i].Role = role
+			if role != RoleObstacle {
+				ds.Bodies[i].ObstacleOffset = 0
+			}
+			return
+		}
+	}
+	ds.Bodies = append(ds.Bodies, BodyAssignment{BodyID: bodyID, Name: name, Role: role})
 }
 
 func countPlanarPlanes(planes []SymmetryPlane) int {
@@ -171,38 +178,7 @@ func isValidRole(r BodyRole) bool {
 	}
 }
 
-func removeBodyAssignment(study *Study, bodyID string) {
-	for i, b := range study.DesignSpace.Bodies {
-		if b.BodyID == bodyID {
-			study.DesignSpace.Bodies = slices.Delete(study.DesignSpace.Bodies, i, i+1)
-			return
-		}
-	}
-}
-
-func upsertBodyAssignment(study *Study, bodyID, name string, role BodyRole) {
-	for i := range study.DesignSpace.Bodies {
-		if study.DesignSpace.Bodies[i].BodyID == bodyID {
-			study.DesignSpace.Bodies[i].Name = name
-			study.DesignSpace.Bodies[i].Role = role
-			if role != RoleObstacle {
-				study.DesignSpace.Bodies[i].ObstacleOffset = 0
-			}
-			return
-		}
-	}
-	study.DesignSpace.Bodies = append(study.DesignSpace.Bodies, BodyAssignment{BodyID: bodyID, Name: name, Role: role})
-}
-
-func normalizeVec3(v Vec3) (Vec3, error) {
-	norm := math.Sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z)
-	if norm <= zeroNormTol || math.IsNaN(norm) || math.IsInf(norm, 0) {
-		return Vec3{}, fmt.Errorf("model: degenerate symmetry axis/normal %+v (expected non-zero vector)", v)
-	}
-	return Vec3{X: v.X / norm, Y: v.Y / norm, Z: v.Z / norm}, nil
-}
-
-func checkOrthogonal(existing []SymmetryPlane, unit Vec3) error {
+func checkOrthogonal(existing []SymmetryPlane, unit types.UnitVector) error {
 	for _, p := range existing {
 		if p.Kind == SymmetryCyclic {
 			continue

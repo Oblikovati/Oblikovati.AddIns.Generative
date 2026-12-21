@@ -2,10 +2,7 @@
 
 package model
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // Severity classifies a Pre-Check diagnostic finding.
 type Severity string
@@ -136,11 +133,17 @@ func checkOverlaps(preserves, obstacles []string, overlap OverlapChecker) []Diag
 	}
 	var diags []Diagnostic
 	for _, p := range preserves {
-		for _, o := range obstacles {
-			hit, err := overlap.BodiesOverlap(p, o)
-			if err == nil && hit {
-				diags = append(diags, diagErr("PRESERVE_OBSTACLE_OVERLAP", p, fmt.Sprintf("Preserve %q overlaps Obstacle %q.", p, o), "Separate or trim overlapping bodies."))
-			}
+		diags = append(diags, checkPreserveOverlaps(p, obstacles, overlap)...)
+	}
+	return diags
+}
+
+func checkPreserveOverlaps(preserve string, obstacles []string, overlap OverlapChecker) []Diagnostic {
+	var diags []Diagnostic
+	for _, o := range obstacles {
+		hit, err := overlap.BodiesOverlap(preserve, o)
+		if err == nil && hit {
+			diags = append(diags, diagErr("PRESERVE_OBSTACLE_OVERLAP", preserve, fmt.Sprintf("Preserve %q overlaps Obstacle %q.", preserve, o), "Separate or trim overlapping bodies."))
 		}
 	}
 	return diags
@@ -173,19 +176,26 @@ func checkSingleLoadCase(lc LoadCase, preserves map[string]bool) []Diagnostic {
 func checkBCAttachments(lc LoadCase, preserves map[string]bool) []Diagnostic {
 	var diags []Diagnostic
 	for _, c := range lc.Constraints {
-		if bid := resolveBodyID(c.BodyID, c.FaceKey); bid != "" && !preserves[bid] {
-			diags = append(diags, diagErr("BC_NOT_ON_PRESERVE", c.ID, fmt.Sprintf("Constraint %q targets non-Preserve body %q.", c.Name, bid), "Attach constraints to Preserve faces."))
-		}
+		diags = appendIfNonPreserve(diags, "Constraint", c.ID, c.Name, c.BodyID, preserves)
 	}
 	for _, l := range lc.Loads {
-		if l.Kind == LoadGravity {
-			continue
-		}
-		if bid := resolveBodyID(l.BodyID, l.FaceKey); bid != "" && !preserves[bid] {
-			diags = append(diags, diagErr("BC_NOT_ON_PRESERVE", l.ID, fmt.Sprintf("Load %q targets non-Preserve body %q.", l.Name, bid), "Attach loads to Preserve faces."))
+		if l.Kind != LoadGravity {
+			diags = appendIfNonPreserve(diags, "Load", l.ID, l.Name, l.BodyID, preserves)
 		}
 	}
 	return diags
+}
+
+func appendIfNonPreserve(diags []Diagnostic, kind, entityID, name, bodyID string, preserves map[string]bool) []Diagnostic {
+	if bodyID == "" || preserves[bodyID] {
+		return diags
+	}
+	return append(diags, diagErr(
+		"BC_NOT_ON_PRESERVE",
+		entityID,
+		fmt.Sprintf("%s %q targets non-Preserve body %q.", kind, name, bodyID),
+		"Attach boundary conditions to Preserve faces.",
+	))
 }
 
 func checkZeroStrainEnergy(lc LoadCase) []Diagnostic {
@@ -269,17 +279,6 @@ func preserveSet(bodies []BodyAssignment) map[string]bool {
 		}
 	}
 	return out
-}
-
-func resolveBodyID(bodyID, faceKey string) string {
-	if bodyID != "" {
-		return bodyID
-	}
-	prefix, _, ok := strings.Cut(faceKey, ":")
-	if ok {
-		return prefix
-	}
-	return ""
 }
 
 func diagErr(code, entity, msg, rem string) Diagnostic {

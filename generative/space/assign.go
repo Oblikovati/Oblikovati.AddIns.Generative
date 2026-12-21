@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package space implements non-destructive Study Model Prep interactive tools
-// (role assignment with viewport picking and translucent ClientGraphics overlays,
-// Obstacle Offset via TransientBRep.OffsetFaces, defeaturing, and WorkPlane/cyclic
-// symmetry; Issue #5).
+// (role assignment with viewport picking and ColorToken ClientGraphics overlays,
+// Obstacle Offset via TransientBRep.OffsetFaces, B-Rep defeaturing, and
+// WorkPlane/cyclic symmetry with translucent plane glyphs; Issue #5).
 package space
 
 import (
@@ -22,13 +22,20 @@ const (
 	PickRoleBodyID = "generative.pick.bodyRole"
 )
 
+// BodyTarget groups a CAD body's persistent key, display name, and host index.
+type BodyTarget struct {
+	Key   string
+	Name  string
+	Index int
+}
+
 // BeginRolePick opens the floating role-assignment TaskPanel and starts a 3D
 // viewport picking session via Interaction.BeginPick.
 //
 //	err := space.BeginRolePick(cli, model.RolePreserve)
 func BeginRolePick(c *client.Client, role model.BodyRole) error {
 	if c == nil {
-		return fmt.Errorf("space: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("space: BeginRolePick got nil client for role %q (expected non-nil *client.Client)", role)
 	}
 	style := model.StyleForRole(role)
 	panel := wire.TaskPanelSpec{
@@ -49,24 +56,59 @@ func BeginRolePick(c *client.Client, role model.BodyRole) error {
 	return err
 }
 
-// ApplyRoleOverlay updates study body role, draws a translucent ClientGraphics
-// overlay for the role, and toggles host body visibility when unassigned.
+// ApplyRoleOverlay updates study body role, hides the opaque source CAD body so
+// the translucent ColorToken ClientGraphics overlay is not occluded, and restores
+// source visibility when unassigned (#5).
 //
-//	err := space.ApplyRoleOverlay(cli, study, "B1", "Boss", 0, model.RolePreserve)
-func ApplyRoleOverlay(c *client.Client, study *model.Study, bodyID, name string, bodyIndex int, role model.BodyRole) error {
-	if c == nil {
-		return fmt.Errorf("space: nil host client (expected non-nil *client.Client)")
+//	err := space.ApplyRoleOverlay(cli, study, space.BodyTarget{Key: "B1", Name: "Boss", Index: 0}, model.RolePreserve)
+func ApplyRoleOverlay(c *client.Client, study *model.Study, target BodyTarget, role model.BodyRole) error {
+	if c == nil || study == nil {
+		return fmt.Errorf("space: ApplyRoleOverlay got client=%v study=%v (expected both non-nil)", c != nil, study != nil)
 	}
-	if err := model.AssignBodyRole(study, bodyID, name, role); err != nil {
+	if err := study.AssignBodyRole(target.Key, target.Name, role); err != nil {
 		return err
 	}
-	overlayID := "generative.role." + bodyID
+	overlayID := "generative.role." + target.Key
 	if role == model.RoleUnassigned {
 		_ = c.Graphics().Delete(overlayID)
-		_, err := c.Body().SetVisible(bodyIndex, true)
+		_, err := c.Body().SetVisible(target.Index, true)
 		return err
 	}
-	style := model.StyleForRole(role)
-	_, err := c.Graphics().AddBodyOverlay(overlayID, bodyID, style.RGBA)
+	if _, err := c.Body().SetVisible(target.Index, false); err != nil {
+		return fmt.Errorf("space: hide source body %d for overlay: %w", target.Index, err)
+	}
+	return setRoleOverlayGraphic(c, overlayID, target.Key, model.StyleForRole(role))
+}
+
+// RefreshRoleOverlays re-submits themed ColorToken overlays for every assigned
+// body in study (invoked when the host fires EventThemeChanged).
+//
+//	err := space.RefreshRoleOverlays(cli, study)
+func RefreshRoleOverlays(c *client.Client, study *model.Study) error {
+	if c == nil || study == nil {
+		return nil
+	}
+	for _, b := range study.DesignSpace.Bodies {
+		if err := setRoleOverlayGraphic(c, "generative.role."+b.BodyID, b.BodyID, model.StyleForRole(b.Role)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func setRoleOverlayGraphic(c *client.Client, overlayID, bodyKey string, style model.RoleStyle) error {
+	_, err := c.Graphics().Set(wire.SetClientGraphicsArgs{
+		ClientId: overlayID,
+		Nodes: []wire.GraphicsNode{{
+			Id: overlayID + ".node",
+			Primitives: []wire.GraphicsPrimitive{{
+				Kind:       string(types.GraphicsSurface),
+				BodyKey:    bodyKey,
+				Color:      style.RGBA,
+				ColorToken: style.Token,
+				Opacity:    style.Opacity,
+			}},
+		}},
+	})
 	return err
 }

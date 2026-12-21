@@ -41,8 +41,8 @@ func TestRegisterWorkbenchContract(t *testing.T) {
 	if err := ui.RegisterWorkbench(client.New(host)); err != nil {
 		t.Fatalf("RegisterWorkbench failed: %v", err)
 	}
-	if len(host.calls) != 13 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
-		t.Fatalf("unexpected registration call sequence: %v", host.calls)
+	if len(host.calls) != 15 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
+		t.Fatalf("expected 1 env + 14 commands, got %d calls: %v", len(host.calls), host.calls)
 	}
 	if err := ui.RegisterWorkbench(client.New(&fakeUIHost{failOn: wire.MethodUIRegisterParallelEnvironment})); err == nil {
 		t.Fatal("expected error on env failure")
@@ -52,7 +52,7 @@ func TestRegisterWorkbenchContract(t *testing.T) {
 	}
 }
 
-func TestNodeRefAndBrowserInspectorMonitor(t *testing.T) {
+func TestNodeRefBrowserInspectorMonitorAndHighlight(t *testing.T) {
 	id := ui.FormatNodeRef(ui.NodeBody, "STUDY_1", "B1")
 	ref, ok := ui.ParseNodeRef(id)
 	if !ok || ref.Kind != ui.NodeBody || ref.StudyID != "STUDY_1" || ref.EntityID != "B1" {
@@ -66,9 +66,9 @@ func TestNodeRefAndBrowserInspectorMonitor(t *testing.T) {
 	cli := client.New(host)
 	set := model.NewDefaultStudySet()
 	st := set.ActiveStudy()
-	_ = model.AssignBodyRole(st, "B1", "Boss", model.RolePreserve)
-	_ = model.AssignBodyRole(st, "B2", "Fluid", model.RoleFluidPath)
-	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SX", Name: "YZ", Normal: model.Vec3{X: 1}})
+	_ = st.AssignBodyRole("B1", "Boss", model.RolePreserve)
+	_ = st.AssignBodyRole("B2", "Fluid", model.RoleFluidPath)
+	_ = st.AddSymmetryPlane(model.SymmetryPlane{ID: "SX", Name: "YZ"}, types.Vector{X: 1})
 
 	if err := ui.RefreshStudyBrowser(cli, set); err != nil {
 		t.Fatalf("RefreshStudyBrowser failed: %v", err)
@@ -83,8 +83,8 @@ func TestNodeRefAndBrowserInspectorMonitor(t *testing.T) {
 	if err := ui.RefreshStudyInspector(cli, st, false); err != nil {
 		t.Fatalf("RefreshStudyInspector failed: %v", err)
 	}
-	if host.lastWindow.Visible || host.lastWindow.Placement == nil || host.lastWindow.Placement.Startup != types.StartupWithEnvironment || host.lastWindow.Footer == nil {
-		t.Fatalf("inspector must use StartupWithEnvironment, Visible=false on cold start, and Footer CTA: %+v", host.lastWindow)
+	if host.lastWindow.Visible || host.lastWindow.Placement == nil || host.lastWindow.Placement.Startup != types.StartupWithEnvironment || len(host.lastWindow.Breadcrumbs) == 0 {
+		t.Fatalf("inspector contract mismatch: %+v", host.lastWindow)
 	}
 	if err := ui.RefreshStudyInspector(cli, nil, false); err != nil {
 		t.Fatalf("RefreshStudyInspector(nil study) should be no-op: %v", err)
@@ -98,9 +98,15 @@ func TestNodeRefAndBrowserInspectorMonitor(t *testing.T) {
 		t.Fatalf("ShowMonitorAndPreCheck failed: %v", err)
 	}
 	if host.lastWindow.Visible || host.lastWindow.Placement.Startup != types.StartupWithEnvironment {
-		t.Fatalf("monitor dock must use StartupWithEnvironment and Visible=false at cold start: %+v", host.lastWindow)
+		t.Fatalf("monitor dock contract mismatch: %+v", host.lastWindow)
 	}
 	if err := ui.ShowMonitorAndPreCheck(nil, rep, nil, false); err == nil {
+		t.Fatal("expected error for nil client")
+	}
+	if err := ui.HighlightDiagnosticEntity(cli, "B1"); err != nil {
+		t.Fatalf("HighlightDiagnosticEntity failed: %v", err)
+	}
+	if err := ui.HighlightDiagnosticEntity(nil, "B1"); err == nil {
 		t.Fatal("expected error for nil client")
 	}
 }

@@ -15,24 +15,23 @@ package main
 */
 import "C"
 import (
-	"log/slog"
+	"os"
 	"sync"
 	"unsafe"
 
 	"oblikovati.org/api"
-	"oblikovati.org/generative/generative/engine"
 	"oblikovati.org/generative/generative/meta"
 )
 
 var (
-	idC  = C.CString(meta.AddInID)
-	manC = C.CString(manifestJSON)
+	idC     = C.CString(meta.AddInID)
+	manC    = C.CString(manifestJSON)
+	session = newAddInSession(os.Stderr)
 
 	mu       sync.Mutex
 	rpcWG    sync.WaitGroup
 	hostCall C.ObkHostCall
 	hostFree C.ObkHostFree
-	eng      *engine.Engine
 )
 
 // ObkAddInId returns the reverse-DNS add-in identifier owned by the library.
@@ -63,44 +62,26 @@ func ObkAddInApiMajor() C.int { return C.int(api.Major()) }
 //export ObkAddInApiMinor
 func ObkAddInApiMinor() C.int { return C.int(api.Minor()) }
 
-// ObkAddInActivate binds the host RPC callbacks and starts workbench setup on a
-// worker goroutine so the host session goroutine is never blocked.
+// ObkAddInActivate binds host RPC callbacks and starts workbench setup asynchronously.
 //
 //	int rc = ObkAddInActivate(hostCallFn, hostFreeFn);
 //
 //export ObkAddInActivate
 func ObkAddInActivate(call C.ObkHostCall, freeFn C.ObkHostFree) C.int {
 	mu.Lock()
-	defer mu.Unlock()
-	if eng != nil {
-		return C.OBK_OK
-	}
 	hostCall, hostFree = call, freeFn
-	e := engine.NewEngine(cgoHostCaller{})
-	eng = e
-	go startEngineAsync(e)
+	mu.Unlock()
+	session.activate(cgoHostCaller{})
 	return C.OBK_OK
 }
 
-func startEngineAsync(e *engine.Engine) {
-	if err := e.Start(); err != nil {
-		slog.Error("generative add-in startup failed", "addInId", meta.AddInID, "err", err)
-	}
-}
-
-// ObkAddInDeactivate shuts down the active engine and waits for in-flight RPCs.
+// ObkAddInDeactivate shuts down the active engine, joins startup, and drains RPCs.
 //
 //	int rc = ObkAddInDeactivate();
 //
 //export ObkAddInDeactivate
 func ObkAddInDeactivate() C.int {
-	mu.Lock()
-	e := eng
-	eng = nil
-	mu.Unlock()
-	if e != nil {
-		e.Shutdown()
-	}
+	session.deactivate()
 	mu.Lock()
 	hostCall, hostFree = nil, nil
 	mu.Unlock()
@@ -114,13 +95,7 @@ func ObkAddInDeactivate() C.int {
 //
 //export ObkAddInNotify
 func ObkAddInNotify(ev *C.uint8_t, n C.int) C.int {
-	mu.Lock()
-	e := eng
-	mu.Unlock()
-	if e == nil {
-		return C.OBK_OK
-	}
-	e.Notify(C.GoBytes(unsafe.Pointer(ev), n))
+	session.notify(C.GoBytes(unsafe.Pointer(ev), n))
 	return C.OBK_OK
 }
 
@@ -130,17 +105,11 @@ func ObkAddInNotify(ev *C.uint8_t, n C.int) C.int {
 //
 //export ObkAddInAutomation
 func ObkAddInAutomation(method *C.char, req *C.uint8_t, reqLen C.int, resp **C.uint8_t, respLen *C.int) C.int {
-	mu.Lock()
-	e := eng
-	mu.Unlock()
-	if e == nil {
-		return writeCResp([]byte("generative: add-in is not active"), resp, respLen, C.OBK_ERR)
+	out, err := session.automation(C.GoString(method), C.GoBytes(unsafe.Pointer(req), reqLen))
+	if len(out) > 0 {
+		return writeCResp(out, resp, respLen, C.OBK_OK)
 	}
-	out, err := e.Automation(C.GoString(method), C.GoBytes(unsafe.Pointer(req), reqLen))
-	if err != nil {
-		return writeCResp([]byte(err.Error()), resp, respLen, C.OBK_ERR)
-	}
-	return writeCResp(out, resp, respLen, C.OBK_OK)
+	return writeCResp([]byte(err.Error()), resp, respLen, C.OBK_ERR)
 }
 
 func writeCResp(payload []byte, resp **C.uint8_t, respLen *C.int, code C.int) C.int {

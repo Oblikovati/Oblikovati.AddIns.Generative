@@ -72,8 +72,9 @@ shaders: ## Compile gpu/shaders/*.comp to SPIR-V (no-op if glslangValidator or s
 ci-spdx: ## Verify Apache-2.0 SPDX headers on every Go file
 	python3 scripts/add-spdx-headers.py --check
 
-ci-lint: sync-header ## Run golangci-lint across every package
+ci-lint: sync-header ## Run golangci-lint across native and js/wasm targets
 	golangci-lint --build-tags="" run $(CI_LINT_PKGS)
+	GOOS=js GOARCH=wasm CGO_ENABLED=0 golangci-lint run .
 
 ci-test: test ## CI portable pure-Go test tier
 

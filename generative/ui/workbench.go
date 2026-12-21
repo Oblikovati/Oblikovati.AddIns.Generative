@@ -27,12 +27,14 @@ const (
 	// Ribbon command identifiers registered under the Generative Design contextual tab.
 	CmdNewStudy       = "generative.newStudy"
 	CmdCloneStudy     = "generative.cloneStudy"
-	CmdSaveStudies    = "generative.saveStudies"
 	CmdEditModel      = "generative.editModel"
 	CmdAssignPreserve = "generative.assignPreserve"
 	CmdAssignObstacle = "generative.assignObstacle"
+	CmdObstacleOffset = "generative.obstacleOffset"
 	CmdAssignStarting = "generative.assignStarting"
 	CmdAddSymmetry    = "generative.addSymmetry"
+	CmdAddConstraint  = "generative.addConstraint"
+	CmdAddLoad        = "generative.addLoad"
 	CmdCriteria       = "generative.criteria"
 	CmdRunPreCheck    = "generative.runPreCheck"
 	CmdExplore        = "generative.explore"
@@ -40,25 +42,27 @@ const (
 )
 
 type commandDef struct {
-	id, label, category, tooltip string
-	style                        types.ButtonStyle
+	id, label, category, tooltip, icon string
+	style                              types.ButtonStyle
 }
 
 var generativeRibbons = []types.RibbonKey{types.PartRibbon, types.AssemblyRibbon}
 
 var ribbonCommands = []commandDef{
-	{CmdNewStudy, "New Study", "Study", "Create a new Generative Design study", types.LargeIconButton},
-	{CmdCloneStudy, "Clone Study", "Study", "Duplicate the active study", types.SmallIconButton},
-	{CmdSaveStudies, "Save Studies", "Study", "Persist studies to .opd attributes", types.SmallIconButton},
-	{CmdEditModel, "Edit Model", "Edit Model", "Defeature and simplify study geometry", types.LargeIconButton},
-	{CmdAssignPreserve, "Preserve Geometry", "Design Space", "Tag Preserve solid bodies", types.LargeIconButton},
-	{CmdAssignObstacle, "Obstacle Geometry", "Design Space", "Tag Obstacle keep-out bodies", types.LargeIconButton},
-	{CmdAssignStarting, "Starting Shape", "Design Space", "Tag optional initial seed body", types.SmallIconButton},
-	{CmdAddSymmetry, "Symmetry", "Design Space", "Configure planar or cyclic symmetry", types.SmallIconButton},
-	{CmdCriteria, "Criteria", "Criteria", "Edit objectives, limits, and materials", types.LargeIconButton},
-	{CmdRunPreCheck, "Pre-Check", "Generate", "Validate study readiness", types.LargeIconButton},
-	{CmdExplore, "Explore", "Explore", "Inspect generated outcomes", types.LargeIconButton},
-	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", types.LargeIconButton},
+	{CmdNewStudy, "New Study", "Study", "Create a new Generative Design study", glyphStudy, types.LargeIconButton},
+	{CmdCloneStudy, "Clone Study", "Study", "Duplicate the active study", glyphStudy, types.SmallIconButton},
+	{CmdEditModel, "Edit Model", "Edit Model", "Defeature and simplify study geometry", glyphEditModel, types.LargeIconButton},
+	{CmdAssignPreserve, "Preserve Geometry", "Design Space", "Tag Preserve solid bodies", glyphPreserve, types.LargeIconButton},
+	{CmdAssignObstacle, "Obstacle Geometry", "Design Space", "Tag Obstacle keep-out bodies", glyphObstacle, types.LargeIconButton},
+	{CmdObstacleOffset, "Obstacle Offset", "Design Space", "Inflate keep-out clearance on Obstacles", glyphObstacle, types.SmallIconButton},
+	{CmdAssignStarting, "Starting Shape", "Design Space", "Tag optional initial seed body", glyphStarting, types.SmallIconButton},
+	{CmdAddSymmetry, "Symmetry", "Design Space", "Configure planar or cyclic symmetry", glyphSymmetry, types.SmallIconButton},
+	{CmdAddConstraint, "Structural Constraints", "Conditions", "Apply Fixed, Pin, Frictionless, or Remote constraints", glyphConditions, types.LargeIconButton},
+	{CmdAddLoad, "Structural Loads", "Conditions", "Apply Force, Pressure, Moment, Bearing, or Gravity loads", glyphConditions, types.LargeIconButton},
+	{CmdCriteria, "Criteria", "Criteria", "Edit objectives, limits, and materials", glyphCriteria, types.LargeIconButton},
+	{CmdRunPreCheck, "Pre-Check", "Generate", "Validate study readiness", glyphPreCheck, types.LargeIconButton},
+	{CmdExplore, "Explore", "Explore", "Inspect generated outcomes", glyphExplore, types.LargeIconButton},
+	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", glyphFinish, types.LargeIconButton},
 }
 
 // RegisterWorkbench registers the Generative Design Tier 4 Parallel Environment
@@ -67,7 +71,7 @@ var ribbonCommands = []commandDef{
 //	err := ui.RegisterWorkbench(cli)
 func RegisterWorkbench(c *client.Client) error {
 	if c == nil {
-		return fmt.Errorf("ui: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("ui: RegisterWorkbench got nil client (expected non-nil *client.Client)")
 	}
 	if _, err := c.UI().RegisterParallelEnvironment(buildEnvironmentSpec()); err != nil {
 		return fmt.Errorf("ui: register parallel environment: %w", err)
@@ -104,7 +108,7 @@ func registerRibbonCommands(c *client.Client) error {
 			Placement:     types.PlacementRibbon,
 			Ribbons:       generativeRibbons,
 			ButtonStyle:   cmd.style,
-			IconSVG:       glyphWorkbench,
+			IconSVG:       cmd.icon,
 			IconSmallSVG:  glyphSmall,
 			EnvironmentID: EnvironmentID,
 		}

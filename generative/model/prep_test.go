@@ -25,80 +25,64 @@ func TestStyleForRoleThemeTokensAndTranslucentPreserve(t *testing.T) {
 
 func TestAssignBodyRoleAndObstacleOffset(t *testing.T) {
 	st := model.NewStudy("S1", "Prep")
-	if err := model.AssignBodyRole(nil, "B1", "Boss", model.RolePreserve); err == nil {
-		t.Fatal("expected error for nil study")
-	}
-	if err := model.AssignBodyRole(st, "", "Boss", model.RolePreserve); err == nil {
+	if err := st.AssignBodyRole("", "Boss", model.RolePreserve); err == nil {
 		t.Fatal("expected error for empty bodyID")
 	}
-	if err := model.AssignBodyRole(st, "B1", "Boss", model.BodyRole("bogus")); err == nil {
+	if err := st.AssignBodyRole("B1", "Boss", model.BodyRole("bogus")); err == nil {
 		t.Fatal("expected error for unknown role")
 	}
-
-	if err := model.AssignBodyRole(st, "B1", "Keepout", model.RoleObstacle); err != nil {
+	if err := st.AssignBodyRole("B1", "Keepout", model.RoleObstacle); err != nil {
 		t.Fatalf("assign obstacle failed: %v", err)
 	}
-	if err := model.SetObstacleOffset(st, "B1", 4.5); err != nil {
+	if err := st.SetObstacleOffset("B1", 4.5); err != nil || st.DesignSpace.Bodies[0].ObstacleOffset != 4.5 {
 		t.Fatalf("SetObstacleOffset failed: %v", err)
 	}
-	if st.DesignSpace.Bodies[0].ObstacleOffset != 4.5 {
-		t.Fatalf("expected offset 4.5, got %v", st.DesignSpace.Bodies[0].ObstacleOffset)
-	}
-	if err := model.AssignBodyRole(st, "B1", "Mount", model.RolePreserve); err != nil {
+	if err := st.AssignBodyRole("B1", "Mount", model.RolePreserve); err != nil || st.DesignSpace.Bodies[0].ObstacleOffset != 0 {
 		t.Fatalf("reassign preserve failed: %v", err)
 	}
-	if st.DesignSpace.Bodies[0].ObstacleOffset != 0 {
-		t.Fatalf("expected offset reset to 0, got %v", st.DesignSpace.Bodies[0].ObstacleOffset)
-	}
-	if err := model.SetObstacleOffset(st, "B1", 2.0); err == nil {
+	if err := st.SetObstacleOffset("B1", 2.0); err == nil {
 		t.Fatal("expected error setting offset on preserve")
 	}
-	if err := model.SetObstacleOffset(st, "MISSING", 2.0); err == nil {
+	if err := st.SetObstacleOffset("MISSING", 2.0); err == nil {
 		t.Fatal("expected error setting offset on missing body")
 	}
-	if err := model.SetObstacleOffset(st, "B1", -1.0); err == nil {
+	if err := st.SetObstacleOffset("B1", -1.0); err == nil {
 		t.Fatal("expected error for negative offset")
 	}
-	if err := model.SetObstacleOffset(nil, "B1", 1.0); err == nil {
-		t.Fatal("expected error for nil study")
-	}
-	if err := model.AssignBodyRole(st, "B1", "Mount", model.RoleUnassigned); err != nil {
+	if err := st.AssignBodyRole("B1", "Mount", model.RoleUnassigned); err != nil || len(st.DesignSpace.Bodies) != 0 {
 		t.Fatalf("unassign failed: %v", err)
-	}
-	if len(st.DesignSpace.Bodies) != 0 {
-		t.Fatalf("expected 0 bodies after unassign, got %d", len(st.DesignSpace.Bodies))
 	}
 }
 
 func TestPlanarAndCyclicSymmetry(t *testing.T) {
 	st := model.NewStudy("S1", "Sym")
-	if err := model.AddSymmetryPlane(nil, model.SymmetryPlane{ID: "X", Normal: model.Vec3{X: 1}}); err == nil {
-		t.Fatal("expected error for nil study")
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: ""}, types.Vector{X: 1}); err == nil {
+		t.Fatal("expected error for empty plane ID")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "ZERO", Normal: model.Vec3{}}); err == nil {
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "ZERO"}, types.Vector{}); err == nil {
 		t.Fatal("expected error for zero normal")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SX", Normal: model.Vec3{X: 5}}); err != nil {
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "SX"}, types.Vector{X: 5}); err != nil {
 		t.Fatalf("add SX failed: %v", err)
 	}
 	if math.Abs(st.DesignSpace.SymmetryPlanes[0].Normal.X-1.0) > 1e-9 {
 		t.Fatalf("expected unit normal X=1, got %+v", st.DesignSpace.SymmetryPlanes[0].Normal)
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "BAD", Normal: model.Vec3{X: 1, Y: 1}}); err == nil {
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "BAD"}, types.Vector{X: 1, Y: 1}); err == nil {
 		t.Fatal("expected non-orthogonal plane error")
 	}
-	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SY", Normal: model.Vec3{Y: 1}})
-	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SZ", Normal: model.Vec3{Z: 1}})
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "S4", Normal: model.Vec3{X: 1}}); err == nil {
+	_ = st.AddSymmetryPlane(model.SymmetryPlane{ID: "SY"}, types.Vector{Y: 1})
+	_ = st.AddSymmetryPlane(model.SymmetryPlane{ID: "SZ"}, types.Vector{Z: 1})
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "S4"}, types.Vector{X: 1}); err == nil {
 		t.Fatal("expected max 3 planar symmetry planes error")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "CYC_BAD", Kind: model.SymmetryCyclic, Normal: model.Vec3{Z: 1}, CyclicOrder: 1}); err == nil {
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "CYC_BAD", Kind: model.SymmetryCyclic, CyclicOrder: 1}, types.Vector{Z: 1}); err == nil {
 		t.Fatal("expected error for cyclic order < 2")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "CYC_6", Kind: model.SymmetryCyclic, Normal: model.Vec3{Z: 2}, CyclicOrder: 6}); err != nil {
+	if err := st.AddSymmetryPlane(model.SymmetryPlane{ID: "CYC_6", Kind: model.SymmetryCyclic, CyclicOrder: 6}, types.Vector{Z: 2}); err != nil {
 		t.Fatalf("cyclic symmetry failed: %v", err)
 	}
-	if !model.RemoveSymmetryPlane(st, "SY") || model.RemoveSymmetryPlane(st, "NOPE") || model.RemoveSymmetryPlane(nil, "SX") {
+	if !st.RemoveSymmetryPlane("SY") || st.RemoveSymmetryPlane("NOPE") {
 		t.Fatal("unexpected RemoveSymmetryPlane result")
 	}
 }

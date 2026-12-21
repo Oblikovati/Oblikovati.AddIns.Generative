@@ -5,72 +5,38 @@
 package main
 
 import (
-	"errors"
-	"log/slog"
-	"sync"
+	"os"
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/wasmaddin"
-	"oblikovati.org/generative/generative/engine"
 	"oblikovati.org/generative/generative/meta"
 )
 
 type wasmGenerative struct {
-	mu  sync.Mutex
-	eng *engine.Engine
+	session *addInSession
 }
 
 func (a *wasmGenerative) ID() string       { return meta.AddInID }
 func (a *wasmGenerative) Manifest() string { return manifestJSON }
 
 func (a *wasmGenerative) Activate(caller client.Caller) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.eng != nil {
-		return nil
-	}
-	e := engine.NewEngine(caller)
-	a.eng = e
-	go startWasmEngine(e)
+	a.session.activate(caller)
 	return nil
 }
 
-func startWasmEngine(e *engine.Engine) {
-	if err := e.Start(); err != nil {
-		slog.Error("generative wasm startup failed", "addInId", meta.AddInID, "err", err)
-	}
-}
-
 func (a *wasmGenerative) Deactivate() error {
-	a.mu.Lock()
-	e := a.eng
-	a.eng = nil
-	a.mu.Unlock()
-	if e != nil {
-		e.Shutdown()
-	}
+	a.session.deactivate()
 	return nil
 }
 
 func (a *wasmGenerative) Notify(event []byte) {
-	a.mu.Lock()
-	e := a.eng
-	a.mu.Unlock()
-	if e != nil {
-		e.Notify(event)
-	}
+	a.session.notify(event)
 }
 
 func (a *wasmGenerative) Automation(method string, req []byte) ([]byte, error) {
-	a.mu.Lock()
-	e := a.eng
-	a.mu.Unlock()
-	if e == nil {
-		return nil, errors.New("generative: add-in is not active")
-	}
-	return e.Automation(method, req)
+	return a.session.automation(method, req)
 }
 
 func main() {
-	wasmaddin.Serve(&wasmGenerative{})
+	wasmaddin.Serve(&wasmGenerative{session: newAddInSession(os.Stderr)})
 }

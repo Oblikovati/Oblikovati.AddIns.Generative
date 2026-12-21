@@ -40,6 +40,12 @@ jobs:
         with:
           version: v2.13.1
           args: --build-tags="" ${{ env.CI_LINT_PKGS }}
+      - name: Lint browser WASM shell (export_wasm.go)
+        env:
+          GOOS: js
+          GOARCH: wasm
+          CGO_ENABLED: "0"
+        run: golangci-lint run .
 
   test:
     strategy:

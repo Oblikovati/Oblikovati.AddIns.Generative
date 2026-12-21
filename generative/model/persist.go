@@ -8,6 +8,7 @@ import (
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
+	"oblikovati.org/api/wire"
 )
 
 const (
@@ -22,7 +23,7 @@ const (
 //	raw, err := model.MarshalStudySet(set)
 func MarshalStudySet(set *StudySet) ([]byte, error) {
 	if set == nil {
-		return nil, fmt.Errorf("model: cannot marshal nil StudySet")
+		return nil, fmt.Errorf("model: cannot marshal nil StudySet (expected non-nil *StudySet)")
 	}
 	stamped := *set
 	stamped.SchemaVersion = SchemaVersion
@@ -41,10 +42,7 @@ func UnmarshalStudySet(raw []byte) (*StudySet, error) {
 		return nil, fmt.Errorf("model: decode StudySet JSON: %w", err)
 	}
 	if set.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf(
-			"model: unsupported StudySet schemaVersion %d (expected %d)",
-			set.SchemaVersion, SchemaVersion,
-		)
+		return nil, fmt.Errorf("model: unsupported StudySet schemaVersion %d (expected %d)", set.SchemaVersion, SchemaVersion)
 	}
 	return &set, nil
 }
@@ -54,7 +52,7 @@ func UnmarshalStudySet(raw []byte) (*StudySet, error) {
 //	err := model.SaveStudySet(cli, 0, set)
 func SaveStudySet(c *client.Client, docID uint64, set *StudySet) error {
 	if c == nil {
-		return fmt.Errorf("model: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("model: nil host client for doc %d (expected non-nil *client.Client)", docID)
 	}
 	raw, err := MarshalStudySet(set)
 	if err != nil {
@@ -73,7 +71,7 @@ func SaveStudySet(c *client.Client, docID uint64, set *StudySet) error {
 //	set, err := model.LoadStudySet(cli, 0)
 func LoadStudySet(c *client.Client, docID uint64) (*StudySet, error) {
 	if c == nil {
-		return nil, fmt.Errorf("model: nil host client (expected non-nil *client.Client)")
+		return nil, fmt.Errorf("model: nil host client for doc %d (expected non-nil *client.Client)", docID)
 	}
 	res, err := c.Attributes().Get(docID, AttributeSetName, AttributePayloadName)
 	if err != nil {
@@ -89,39 +87,77 @@ func LoadStudySet(c *client.Client, docID uint64) (*StudySet, error) {
 	return UnmarshalStudySet([]byte(payload))
 }
 
-// RebindReferences reconciles persistent BodyID keys in set against live host
-// document bodies after parametric recompute, marking missing bodies as Stale
-// and returning the count of stale references.
+// RebindReferences reconciles persistent BodyID and FaceKey references in set
+// against live host document bodies after parametric recompute (#4).
 //
 //	staleCount, err := model.RebindReferences(cli, set)
 func RebindReferences(c *client.Client, set *StudySet) (int, error) {
 	if c == nil || set == nil {
-		return 0, fmt.Errorf("model: RebindReferences requires non-nil client and StudySet")
+		return 0, fmt.Errorf("model: RebindReferences got client=%v set=%v (expected both non-nil)", c != nil, set != nil)
 	}
 	list, err := c.Body().List()
 	if err != nil {
 		return 0, fmt.Errorf("model: list document bodies for rebind: %w", err)
 	}
-	live := make(map[string]string, len(list.Bodies))
-	for _, b := range list.Bodies {
-		live[b.Key] = b.Name
-	}
-	return markLiveBodies(set, live), nil
-}
-
-func markLiveBodies(set *StudySet, live map[string]string) int {
+	liveBodies, liveFaces := indexLiveTopology(list.Bodies)
 	stale := 0
 	for _, st := range set.Studies {
-		for i := range st.DesignSpace.Bodies {
-			b := &st.DesignSpace.Bodies[i]
-			if name, ok := live[b.BodyID]; ok {
-				b.Stale = false
-				if name != "" {
-					b.Name = name
-				}
-				continue
-			}
-			b.Stale = true
+		stale += rebindStudyBodies(st, liveBodies)
+		stale += rebindStudyFaces(st, liveFaces)
+	}
+	return stale, nil
+}
+
+func indexLiveTopology(bodies []wire.BodyInfo) (map[string]string, map[string]bool) {
+	liveBodies := make(map[string]string, len(bodies))
+	liveFaces := make(map[string]bool)
+	for _, b := range bodies {
+		liveBodies[b.Key] = b.Name
+		for _, fk := range b.FaceKeys {
+			liveFaces[fk] = true
+		}
+	}
+	return liveBodies, liveFaces
+}
+
+func rebindStudyBodies(st *Study, live map[string]string) int {
+	stale := 0
+	for i := range st.DesignSpace.Bodies {
+		b := &st.DesignSpace.Bodies[i]
+		name, ok := live[b.BodyID]
+		b.Stale = !ok
+		if !ok {
+			stale++
+			continue
+		}
+		if name != "" {
+			b.Name = name
+		}
+	}
+	return stale
+}
+
+func rebindStudyFaces(st *Study, liveFaces map[string]bool) int {
+	stale := 0
+	for i := range st.LoadCases {
+		stale += rebindLoadCaseFaces(&st.LoadCases[i], liveFaces)
+	}
+	return stale
+}
+
+func rebindLoadCaseFaces(lc *LoadCase, liveFaces map[string]bool) int {
+	stale := 0
+	for i := range lc.Constraints {
+		c := &lc.Constraints[i]
+		c.Stale = c.FaceKey != "" && !liveFaces[c.FaceKey]
+		if c.Stale {
+			stale++
+		}
+	}
+	for i := range lc.Loads {
+		l := &lc.Loads[i]
+		l.Stale = l.FaceKey != "" && !liveFaces[l.FaceKey]
+		if l.Stale {
 			stale++
 		}
 	}

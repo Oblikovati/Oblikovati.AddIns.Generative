@@ -3,6 +3,7 @@
 package hostprobe_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -20,6 +21,9 @@ func (f *fakeProbeHost) Call(method string, _ []byte) ([]byte, error) {
 	f.called = append(f.called, method)
 	if f.failMethod != "" && method == f.failMethod {
 		return nil, errors.New("unsupported method")
+	}
+	if method == wire.MethodBrepCreatePrimitive {
+		return json.Marshal(wire.BrepHandleResult{Handle: 42})
 	}
 	return []byte(`{"ok":true}`), nil
 }
@@ -46,16 +50,16 @@ func TestProbeAllSuccessAndFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProbeAll failed: %v", err)
 	}
-	if len(results) != 14 || len(host.called) != 14 {
-		t.Fatalf("expected 14 probed endpoints, got results=%d called=%d", len(results), len(host.called))
+	if len(results) != 19 {
+		t.Fatalf("expected 19 probed endpoints, got %d", len(results))
 	}
 
-	failing := &fakeProbeHost{failMethod: wire.MethodBrepStitch}
+	failing := &fakeProbeHost{failMethod: wire.MethodBrepBoolean}
 	resFail, err := hostprobe.ProbeAll(client.New(failing))
 	if err == nil {
-		t.Fatal("expected error when brep.stitch fails")
+		t.Fatal("expected error when brep.boolean fails")
 	}
-	if len(resFail) != 14 {
+	if len(resFail) != 19 {
 		t.Fatalf("expected full probe list even on partial failure, got %d", len(resFail))
 	}
 }

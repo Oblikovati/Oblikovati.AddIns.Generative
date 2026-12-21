@@ -17,7 +17,6 @@ const TaskSimplifyID = "generative.task.simplify"
 type SimplifySpec struct {
 	MaxFilletRadiusMM float64 `json:"maxFilletRadiusMm"`
 	MaxHoleDiameterMM float64 `json:"maxHoleDiameterMm"`
-	RemoveLogoEmboss  bool    `json:"removeLogoEmboss"`
 }
 
 // ValidateSimplifySpec verifies that all defeaturing thresholds are non-negative.
@@ -38,7 +37,7 @@ func ValidateSimplifySpec(spec SimplifySpec) error {
 //	err := space.ShowSimplifyPanel(cli, space.SimplifySpec{MaxFilletRadiusMM: 2.0, MaxHoleDiameterMM: 3.0})
 func ShowSimplifyPanel(c *client.Client, spec SimplifySpec) error {
 	if c == nil {
-		return fmt.Errorf("space: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("space: ShowSimplifyPanel got nil client (expected non-nil *client.Client)")
 	}
 	if err := ValidateSimplifySpec(spec); err != nil {
 		return err
@@ -54,4 +53,28 @@ func ShowSimplifyPanel(c *client.Client, spec SimplifySpec) error {
 	}
 	_, err := c.TaskPanels().Show(panel)
 	return err
+}
+
+// DefeatureBody creates a non-destructive transient study copy of bodyIndex and
+// strips the requested small fillet/hole faces via TransientBRep.DeleteFaces (#5).
+// Callers own the returned handle and must free it with TransientBRep.Delete.
+//
+//	handle, err := space.DefeatureBody(cli, 0, []string{"F_FILLET_1"})
+func DefeatureBody(c *client.Client, bodyIndex int, removeFaceKeys []string) (int, error) {
+	if c == nil || bodyIndex < 0 {
+		return 0, fmt.Errorf("space: DefeatureBody got client=%v bodyIndex=%d (expected non-nil client and bodyIndex>=0)", c != nil, bodyIndex)
+	}
+	copied, err := c.TransientBRep().Copy(wire.BrepBodyRef{BodyIndex: &bodyIndex})
+	if err != nil {
+		return 0, fmt.Errorf("space: copy body %d for defeaturing: %w", bodyIndex, err)
+	}
+	if len(removeFaceKeys) == 0 {
+		return copied.Handle, nil
+	}
+	res, err := c.TransientBRep().DeleteFaces(copied.Handle, removeFaceKeys, false)
+	if err != nil {
+		_ = c.TransientBRep().Delete(copied.Handle)
+		return 0, fmt.Errorf("space: delete %d defeatured faces: %w", len(removeFaceKeys), err)
+	}
+	return res.Handle, nil
 }

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"oblikovati.org/api/types"
 )
 
 // SchemaVersion is the persisted StudySet JSON schema version stored in .opd attributes.
@@ -141,13 +143,6 @@ const (
 	SymmetryCyclic SymmetryKind = "cyclic"
 )
 
-// Vec3 represents a 3D Cartesian vector in model units (mm) or unit direction.
-type Vec3 struct {
-	X float64 `json:"x"`
-	Y float64 `json:"y"`
-	Z float64 `json:"z"`
-}
-
 // BodyAssignment binds a CAD body reference key to a generative role.
 type BodyAssignment struct {
 	BodyID         string   `json:"bodyId"`
@@ -159,13 +154,13 @@ type BodyAssignment struct {
 
 // SymmetryPlane defines one planar mirror or cyclic rotational symmetry constraint.
 type SymmetryPlane struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Kind        SymmetryKind `json:"kind,omitempty"`
-	WorkPlaneID string       `json:"workPlaneId,omitempty"`
-	Origin      Vec3         `json:"origin"`
-	Normal      Vec3         `json:"normal"`
-	CyclicOrder int          `json:"cyclicOrder,omitempty"`
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Kind        SymmetryKind     `json:"kind,omitempty"`
+	WorkPlaneID string           `json:"workPlaneId,omitempty"`
+	Origin      types.Vector     `json:"origin"`
+	Normal      types.UnitVector `json:"normal"`
+	CyclicOrder int              `json:"cyclicOrder,omitempty"`
 }
 
 // DesignSpace groups Preserve, Obstacle, Starting Shape, Fluid Path, and Symmetry inputs.
@@ -179,19 +174,21 @@ type StructuralConstraint struct {
 	ID      string         `json:"id"`
 	Name    string         `json:"name"`
 	Kind    ConstraintKind `json:"kind"`
-	BodyID  string         `json:"bodyId,omitempty"`
+	BodyID  string         `json:"bodyId"`
 	FaceKey string         `json:"faceKey"`
+	Stale   bool           `json:"stale,omitempty"`
 }
 
 // StructuralLoad binds a mechanical load to a Preserve face key or global body.
 type StructuralLoad struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Kind      LoadKind `json:"kind"`
-	BodyID    string   `json:"bodyId,omitempty"`
-	FaceKey   string   `json:"faceKey,omitempty"`
-	Magnitude float64  `json:"magnitude"`
-	Direction Vec3     `json:"direction"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Kind      LoadKind     `json:"kind"`
+	BodyID    string       `json:"bodyId,omitempty"`
+	FaceKey   string       `json:"faceKey,omitempty"`
+	Magnitude float64      `json:"magnitude"`
+	Direction types.Vector `json:"direction"`
+	Stale     bool         `json:"stale,omitempty"`
 }
 
 // LoadCase pairs structural constraints and loads evaluated together in FEA.
@@ -220,7 +217,7 @@ type ManufacturingSpec struct {
 	MinThicknessMM  float64             `json:"minThicknessMm,omitempty"`
 	ToolDiameterMM  float64             `json:"toolDiameterMm,omitempty"`
 	DraftAngleDeg   float64             `json:"draftAngleDeg,omitempty"`
-	SetupDirections []Vec3              `json:"setupDirections,omitempty"`
+	SetupDirections []types.UnitVector  `json:"setupDirections,omitempty"`
 }
 
 // MaterialCandidate describes one candidate engineering material for Pareto exploration.

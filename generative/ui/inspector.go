@@ -25,12 +25,13 @@ const (
 )
 
 // RefreshStudyInspector updates the Right-dock Study Property Inspector using
-// StartupWithEnvironment placement so it never opens at cold startup (#3).
+// StartupWithEnvironment placement, breadcrumbs, tabbed 40%/60% accordion rows,
+// and pinned Footer CTAs (#3).
 //
 //	err := ui.RefreshStudyInspector(cli, study, false)
 func RefreshStudyInspector(c *client.Client, study *model.Study, visible bool) error {
 	if c == nil {
-		return fmt.Errorf("ui: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("ui: RefreshStudyInspector got nil client (expected non-nil *client.Client)")
 	}
 	if study == nil {
 		return nil
@@ -46,27 +47,45 @@ func buildInspectorSpec(study *model.Study, visible bool) wire.DockableWindowSpe
 		IconSVG: glyphSmall,
 		Dock:    types.DockRight,
 		Visible: visible,
-		Placement: &wire.DockPlacementSpec{
-			Slot:          types.DockRight,
-			Startup:       types.StartupWithEnvironment,
-			EnvironmentID: EnvironmentID,
+		Breadcrumbs: []wire.BreadcrumbItem{
+			{ID: "study:" + study.ID, Label: study.Name},
+			{ID: "criteria:" + study.ID, Label: "Objectives & Limits"},
 		},
-		Controls: buildStudyControls(study),
+		Placement: &wire.DockPlacementSpec{
+			Slot: types.DockRight, Startup: types.StartupWithEnvironment, EnvironmentID: EnvironmentID,
+		},
+		Controls: []wire.PanelControlSpec{buildInspectorTabs(study)},
 		Footer: &wire.PanelFooterSpec{
-			PrimaryLabel:       "Run Pre-Check",
-			PrimaryCommandID:   CmdRunPreCheck,
-			SecondaryLabel:     "Save Studies",
-			SecondaryCommandID: CmdSaveStudies,
+			PrimaryLabel: "Run Pre-Check", PrimaryCommandID: CmdRunPreCheck,
 		},
 	}
 }
 
-func buildStudyControls(st *model.Study) []wire.PanelControlSpec {
-	return []wire.PanelControlSpec{
-		{Kind: types.PanelValueEditor, ID: CtrlSafetyFactor, Text: "Safety Factor", Value: fmt.Sprintf("%.3g", st.Objective.SafetyFactor), Min: 0.5, Max: 20, Unit: "x"},
-		{Kind: types.PanelValueEditor, ID: CtrlTargetMass, Text: "Target Mass", Value: fmt.Sprintf("%.4g", st.Objective.TargetMassKg), Min: 0, Max: 10000, Unit: "kg"},
-		{Kind: types.PanelValueEditor, ID: CtrlMaxDisplacement, Text: "Max Displacement", Value: fmt.Sprintf("%.4g", st.Objective.MaxDisplacementMM), Min: 0, Max: 1000, Unit: "mm"},
-		{Kind: types.PanelValueEditor, ID: CtrlMinModalHz, Text: "Min Modal Freq", Value: fmt.Sprintf("%.4g", st.Objective.MinModalHz), Min: 0, Max: 50000, Unit: "Hz"},
-		{Kind: types.PanelValueEditor, ID: CtrlMinBuckling, Text: "Min Buckling", Value: fmt.Sprintf("%.3g", st.Objective.MinBucklingFactor), Min: 0, Max: 50, Unit: "x"},
+func buildInspectorTabs(st *model.Study) wire.PanelControlSpec {
+	return wire.PanelControlSpec{
+		Kind: types.PanelTabs,
+		ID:   "tabs:inspector",
+		Children: []wire.PanelControlSpec{
+			{Kind: types.PanelAccordion, Title: "Objectives & Limits", Children: []wire.PanelControlSpec{buildObjectiveGrid(st)}},
+			{Kind: types.PanelAccordion, Title: "Synthesis Resolution", Children: []wire.PanelControlSpec{
+				{Kind: types.PanelSegmented, ID: "study:resolution", Text: "Resolution", Value: string(st.Resolution), Options: []string{string(model.ResolutionCoarse), string(model.ResolutionMedium), string(model.ResolutionFine)}},
+			}},
+		},
+	}
+}
+
+func buildObjectiveGrid(st *model.Study) wire.PanelControlSpec {
+	return wire.PanelControlSpec{
+		Kind:      types.PanelGrid,
+		Columns:   []types.GridTrack{{Kind: types.GridTrackFraction, Value: 40}, {Kind: types.GridTrackFraction, Value: 60}},
+		ColumnGap: 8,
+		RowGap:    6,
+		Children: []wire.PanelControlSpec{
+			{Kind: types.PanelValueEditor, ID: CtrlSafetyFactor, Text: "Safety Factor", Value: fmt.Sprintf("%.3g", st.Objective.SafetyFactor), Min: 0.5, Max: 20, Unit: "x"},
+			{Kind: types.PanelValueEditor, ID: CtrlTargetMass, Text: "Target Mass", Value: fmt.Sprintf("%.4g", st.Objective.TargetMassKg), Min: 0, Max: 10000, Unit: "kg"},
+			{Kind: types.PanelValueEditor, ID: CtrlMaxDisplacement, Text: "Max Displacement", Value: fmt.Sprintf("%.4g", st.Objective.MaxDisplacementMM), Min: 0, Max: 1000, Unit: "mm"},
+			{Kind: types.PanelValueEditor, ID: CtrlMinModalHz, Text: "Min Modal Freq", Value: fmt.Sprintf("%.4g", st.Objective.MinModalHz), Min: 0, Max: 50000, Unit: "Hz"},
+			{Kind: types.PanelValueEditor, ID: CtrlMinBuckling, Text: "Min Buckling", Value: fmt.Sprintf("%.3g", st.Objective.MinBucklingFactor), Min: 0, Max: 50, Unit: "x"},
+		},
 	}
 }

@@ -67,7 +67,7 @@ func ParseNodeRef(raw string) (NodeRef, bool) {
 //	err := ui.RefreshStudyBrowser(cli, studySet)
 func RefreshStudyBrowser(c *client.Client, set *model.StudySet) error {
 	if c == nil {
-		return fmt.Errorf("ui: nil host client (expected non-nil *client.Client)")
+		return fmt.Errorf("ui: RefreshStudyBrowser got nil client (expected non-nil *client.Client)")
 	}
 	if set == nil {
 		return nil
@@ -93,8 +93,8 @@ func buildStudyNode(st *model.Study, active bool) wire.BrowserNodeSpec {
 		Expanded: active,
 		Children: []wire.BrowserNodeSpec{
 			buildDesignSpaceNode(st),
-			buildFluidPathNode(st),
 			buildLoadCasesNode(st),
+			{ID: "obj:" + st.ID, Label: fmt.Sprintf("Objectives & Limits (SF %.2g)", st.Objective.SafetyFactor), IconSVG: glyphSmall},
 			buildManufacturingNode(st),
 			buildMaterialsNode(st),
 			{ID: "outcomes:" + st.ID, Label: "Outcomes (0)", IconSVG: glyphSmall},
@@ -103,6 +103,15 @@ func buildStudyNode(st *model.Study, active bool) wire.BrowserNodeSpec {
 }
 
 func buildDesignSpaceNode(st *model.Study) wire.BrowserNodeSpec {
+	children := buildBodyNodes(st)
+	for _, p := range st.DesignSpace.SymmetryPlanes {
+		children = append(children, wire.BrowserNodeSpec{ID: FormatNodeRef(NodeSymmetry, st.ID, p.ID), Label: "Symmetry: " + p.Name, IconSVG: glyphSmall})
+	}
+	children = append(children, buildFluidPathNode(st))
+	return wire.BrowserNodeSpec{ID: "ds:" + st.ID, Label: "Design Space", IconSVG: glyphSmall, Expanded: true, Children: children}
+}
+
+func buildBodyNodes(st *model.Study) []wire.BrowserNodeSpec {
 	var children []wire.BrowserNodeSpec
 	for _, b := range st.DesignSpace.Bodies {
 		if b.Role == model.RoleFluidPath {
@@ -115,10 +124,7 @@ func buildDesignSpaceNode(st *model.Study) wire.BrowserNodeSpec {
 			HighlightRefs: []string{b.BodyID},
 		})
 	}
-	for _, p := range st.DesignSpace.SymmetryPlanes {
-		children = append(children, wire.BrowserNodeSpec{ID: FormatNodeRef(NodeSymmetry, st.ID, p.ID), Label: "Symmetry: " + p.Name, IconSVG: glyphSmall})
-	}
-	return wire.BrowserNodeSpec{ID: "ds:" + st.ID, Label: "Design Space", IconSVG: glyphSmall, Expanded: true, Children: children}
+	return children
 }
 
 func buildFluidPathNode(st *model.Study) wire.BrowserNodeSpec {
@@ -134,13 +140,21 @@ func buildFluidPathNode(st *model.Study) wire.BrowserNodeSpec {
 func buildLoadCasesNode(st *model.Study) wire.BrowserNodeSpec {
 	children := make([]wire.BrowserNodeSpec, 0, len(st.LoadCases))
 	for _, lc := range st.LoadCases {
-		children = append(children, wire.BrowserNodeSpec{
-			ID:      FormatNodeRef(NodeLoadCase, st.ID, lc.ID),
-			Label:   fmt.Sprintf("%s (%d C, %d L)", lc.Name, len(lc.Constraints), len(lc.Loads)),
-			IconSVG: glyphSmall,
-		})
+		children = append(children, buildLoadCaseChild(st.ID, lc))
 	}
 	return wire.BrowserNodeSpec{ID: "lcs:" + st.ID, Label: fmt.Sprintf("Load Cases (%d)", len(st.LoadCases)), IconSVG: glyphSmall, Children: children}
+}
+
+func buildLoadCaseChild(studyID string, lc model.LoadCase) wire.BrowserNodeSpec {
+	return wire.BrowserNodeSpec{
+		ID:      FormatNodeRef(NodeLoadCase, studyID, lc.ID),
+		Label:   lc.Name,
+		IconSVG: glyphSmall,
+		Children: []wire.BrowserNodeSpec{
+			{ID: "lc.c:" + studyID + ":" + lc.ID, Label: fmt.Sprintf("Constraints (%d)", len(lc.Constraints)), IconSVG: glyphSmall},
+			{ID: "lc.l:" + studyID + ":" + lc.ID, Label: fmt.Sprintf("Loads (%d)", len(lc.Loads)), IconSVG: glyphSmall},
+		},
+	}
 }
 
 func buildManufacturingNode(st *model.Study) wire.BrowserNodeSpec {
