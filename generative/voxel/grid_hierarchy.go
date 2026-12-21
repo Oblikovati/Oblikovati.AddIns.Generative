@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package voxel
+
+import (
+	"math"
+
+	"oblikovati.org/generative/generative/model"
+)
+
+type roleBVHSet struct {
+	preserves []*BVH
+	obstacles []*BVH
+	starters  []*BVH
+}
+
+func unionActiveEnvelope(meshes []*WeldedMesh) (lo, hi [3]float64, hasStarter, ok bool) {
+	for _, m := range meshes {
+		if m == nil || (m.Role != model.RolePreserve && m.Role != model.RoleStartingShape) {
+			continue
+		}
+		if m.Role == model.RoleStartingShape {
+			hasStarter = true
+		}
+		if !ok {
+			lo, hi, ok = m.MinMM, m.MaxMM, true
+			continue
+		}
+		lo, hi = unionBox(lo, hi, m.MinMM, m.MaxMM)
+	}
+	return lo, hi, hasStarter, ok
+}
+
+func buildRoleBVHs(meshes []*WeldedMesh) roleBVHSet {
+	var set roleBVHSet
+	for _, m := range meshes {
+		if m == nil || len(m.Tris) == 0 {
+			continue
+		}
+		tree := BuildBVH(m)
+		switch m.Role {
+		case model.RolePreserve:
+			set.preserves = append(set.preserves, tree)
+		case model.RoleObstacle:
+			set.obstacles = append(set.obstacles, tree)
+		case model.RoleStartingShape:
+			set.starters = append(set.starters, tree)
+		}
+	}
+	return set
+}
+
+func classifyAllCandidateBricksCPU(origin [3]float64, pitch, band float64, dims [3]int, set roleBVHSet) []ClassifiedBrick {
+	hasStarters := len(set.starters) > 0
+	var out []ClassifiedBrick
+	for bz := range dims[2] {
+		for by := range dims[1] {
+			for bx := range dims[0] {
+				cb := classifySingleBrickCPU(origin, pitch, band, BrickCoord{bx, by, bz}, set, hasStarters)
+				if brickHasActiveVoxels(cb.Flags) {
+					out = append(out, cb)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func classifySingleBrickCPU(origin [3]float64, pitch, band float64, bc BrickCoord, set roleBVHSet, hasStarters bool) ClassifiedBrick {
+	cb := ClassifiedBrick{Coord: bc}
+	for slot := range BrickVoxels {
+		lx, ly, lz := slot%BrickEdge, (slot/BrickEdge)%BrickEdge, slot/(BrickEdge*BrickEdge)
+		vx, vy, vz := bc.BX*BrickEdge+lx, bc.BY*BrickEdge+ly, bc.BZ*BrickEdge+lz
+		pt := [3]float64{
+			origin[0] + (float64(vx)+0.5)*pitch,
+			origin[1] + (float64(vy)+0.5)*pitch,
+			origin[2] + (float64(vz)+0.5)*pitch,
+		}
+		flag, phi := classifyPointCPU(pt, band, set, hasStarters)
+		cb.Flags[slot] = flag
+		cb.Phi0MM[slot] = float32(phi)
+	}
+	return cb
+}
+
+func classifyPointCPU(pt [3]float64, band float64, set roleBVHSet, hasStarters bool) (VoxelFlag, float64) {
+	inObs, obsPhi := evalBVHUnion(pt, band, set.obstacles)
+	if inObs {
+		return FlagObstacle, -obsPhi
+	}
+	inPres, presPhi := evalBVHUnion(pt, band, set.preserves)
+	if inPres {
+		return FlagPreserve, min(presPhi, -obsPhi)
+	}
+	if hasStarters {
+		inStart, startPhi := evalBVHUnion(pt, band, set.starters)
+		if inStart {
+			return FlagStartingShape, min(startPhi, -obsPhi)
+		}
+		return FlagVoid, min(presPhi, startPhi)
+	}
+	return FlagDesign, -min(obsPhi, band)
+}
+
+func evalBVHUnion(pt [3]float64, band float64, trees []*BVH) (bool, float64) {
+	if len(trees) == 0 {
+		return false, band
+	}
+	bestPhi, insideAny := band, false
+	for _, t := range trees {
+		in, phi := t.ClassifyAndSDF(pt, band)
+		if in {
+			insideAny = true
+		}
+		bestPhi = min(bestPhi, phi)
+	}
+	return insideAny, bestPhi
+}
+
+func brickHasActiveVoxels(flags [BrickVoxels]VoxelFlag) bool {
+	for _, f := range flags {
+		if IsSolidElement(f) {
+			return true
+		}
+	}
+	return false
+}
+
+func compareBrickCoord(a, b BrickCoord) bool {
+	if a.BZ != b.BZ {
+		return a.BZ < b.BZ
+	}
+	if a.BY != b.BY {
+		return a.BY < b.BY
+	}
+	return a.BX < b.BX
+}
+
+func (g *BrickGrid) linkBrickHalos() {
+	for i := range g.Bricks {
+		c := g.Bricks[i].Coord
+		slot := 0
+		for dz := -1; dz <= 1; dz++ {
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					g.Bricks[i].Neighbors[slot] = g.neighborBrickIndex(c.BX+dx, c.BY+dy, c.BZ+dz)
+					slot++
+				}
+			}
+		}
+	}
+}
+
+func (g *BrickGrid) neighborBrickIndex(bx, by, bz int) int32 {
+	nb := g.BrickAt(BrickCoord{bx, by, bz})
+	if nb == nil {
+		return -1
+	}
+	return int32(nb.Index)
+}
+
+func (g *BrickGrid) enforceSymmetryPlanes(planes []model.SymmetryPlane) {
+	for _, sp := range planes {
+		if sp.Kind != model.SymmetryCyclic {
+			g.applyPlanarSymmetry(sp)
+		}
+	}
+}
+
+func (g *BrickGrid) applyPlanarSymmetry(sp model.SymmetryPlane) {
+	orig := [3]float64{sp.Origin.X * cmToMM, sp.Origin.Y * cmToMM, sp.Origin.Z * cmToMM}
+	norm := [3]float64{sp.Normal.X, sp.Normal.Y, sp.Normal.Z}
+	promoted := g.sweepSymmetryBricks(orig, norm)
+	g.insertClassifiedBricks(promoted)
+	g.prunePureObstacleBricks()
+}
+
+func (g *BrickGrid) sweepSymmetryBricks(orig, norm [3]float64) []ClassifiedBrick {
+	var promoted []ClassifiedBrick
+	for bz := range g.BrickDims[2] {
+		for by := range g.BrickDims[1] {
+			for bx := range g.BrickDims[0] {
+				bc := BrickCoord{bx, by, bz}
+				if b := g.BrickAt(bc); b != nil {
+					g.symmetrizeExistingBrick(b.Index, bc, orig, norm)
+				} else if cb, ok := g.symmetrizePrunedBrick(bc, orig, norm); ok {
+					promoted = append(promoted, cb)
+				}
+			}
+		}
+	}
+	return promoted
+}
+
+func (g *BrickGrid) symmetrizeExistingBrick(bi int, bc BrickCoord, orig, norm [3]float64) {
+	for slot := range BrickVoxels {
+		lx, ly, lz := slot%BrickEdge, (slot/BrickEdge)%BrickEdge, slot/(BrickEdge*BrickEdge)
+		mf := g.reflectedFlag(bc, lx, ly, lz, orig, norm)
+		cur := g.Bricks[bi].Flags[slot]
+		if (mf == FlagObstacle || mf == FlagVoid) && cur != FlagPreserve {
+			g.Bricks[bi].Flags[slot] = mf
+		} else if mf == FlagPreserve && cur != FlagObstacle {
+			g.Bricks[bi].Flags[slot] = FlagPreserve
+		}
+	}
+}
+
+func (g *BrickGrid) symmetrizePrunedBrick(bc BrickCoord, orig, norm [3]float64) (ClassifiedBrick, bool) {
+	cb := ClassifiedBrick{Coord: bc}
+	hasSolid := false
+	for slot := range BrickVoxels {
+		lx, ly, lz := slot%BrickEdge, (slot/BrickEdge)%BrickEdge, slot/(BrickEdge*BrickEdge)
+		if g.reflectedFlag(bc, lx, ly, lz, orig, norm) == FlagPreserve {
+			cb.Flags[slot] = FlagPreserve
+			hasSolid = true
+		}
+	}
+	return cb, hasSolid
+}
+
+func (g *BrickGrid) reflectedFlag(bc BrickCoord, lx, ly, lz int, orig, norm [3]float64) VoxelFlag {
+	vx, vy, vz := bc.BX*BrickEdge+lx, bc.BY*BrickEdge+ly, bc.BZ*BrickEdge+lz
+	pt := g.VoxelCenterMM(vx, vy, vz)
+	d := (pt[0]-orig[0])*norm[0] + (pt[1]-orig[1])*norm[1] + (pt[2]-orig[2])*norm[2]
+	rx := int(math.Floor((pt[0] - 2*d*norm[0] - g.OriginMM[0]) / g.PitchMM))
+	ry := int(math.Floor((pt[1] - 2*d*norm[1] - g.OriginMM[1]) / g.PitchMM))
+	rz := int(math.Floor((pt[2] - 2*d*norm[2] - g.OriginMM[2]) / g.PitchMM))
+	return g.VoxelFlagAt(rx, ry, rz)
+}
+
+func (g *BrickGrid) prunePureObstacleBricks() {
+	kept := g.Bricks[:0]
+	for i := range g.PageTable {
+		g.PageTable[i] = -1
+	}
+	for _, b := range g.Bricks {
+		if !brickHasActiveVoxels(b.Flags) {
+			continue
+		}
+		b.Index = len(kept)
+		g.PageTable[g.pageOffset(b.Coord)] = int32(b.Index)
+		kept = append(kept, b)
+	}
+	g.Bricks = kept
+}

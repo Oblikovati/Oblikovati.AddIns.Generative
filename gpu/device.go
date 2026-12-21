@@ -58,6 +58,8 @@ type Device struct {
 	info         DeviceInfo
 	smokePipe    PipelineHandle
 	hasSmokePipe bool
+	voxPipe      PipelineHandle
+	hasVoxPipe   bool
 }
 
 // NewDevice initializes an isolated Vulkan 1.3 compute device ranked by

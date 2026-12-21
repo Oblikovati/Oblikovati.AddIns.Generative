@@ -8,3 +8,6 @@ import _ "embed"
 
 //go:embed shaders/smoke_reduce.comp.spv
 var smokeReduceSpv []byte
+
+//go:embed shaders/voxelize_bvh.comp.spv
+var voxelizeBVHSpv []byte
