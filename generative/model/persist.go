@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	// AttributeSetName is the document attribute namespace for Generative Design studies.
-	AttributeSetName = "org.oblikovati.generative.studies"
+	// AttributeSetName is the versioned .opd document attribute namespace (#4).
+	AttributeSetName = "generative.studies.v1"
 	// AttributePayloadName is the attribute key holding the versioned StudySet JSON.
-	AttributePayloadName = "studySetV1"
+	AttributePayloadName = "payload"
 )
 
 // MarshalStudySet serializes a StudySet to deterministic JSON with schema version stamping.
@@ -50,7 +50,6 @@ func UnmarshalStudySet(raw []byte) (*StudySet, error) {
 }
 
 // SaveStudySet persists the StudySet into the target document's .opd attribute set.
-// Pass docID == 0 to target the active document.
 //
 //	err := model.SaveStudySet(cli, 0, set)
 func SaveStudySet(c *client.Client, docID uint64, set *StudySet) error {
@@ -88,4 +87,43 @@ func LoadStudySet(c *client.Client, docID uint64) (*StudySet, error) {
 		return nil, fmt.Errorf("model: StudySet attribute has type %s (expected string)", res.Attribute.Value.Type())
 	}
 	return UnmarshalStudySet([]byte(payload))
+}
+
+// RebindReferences reconciles persistent BodyID keys in set against live host
+// document bodies after parametric recompute, marking missing bodies as Stale
+// and returning the count of stale references.
+//
+//	staleCount, err := model.RebindReferences(cli, set)
+func RebindReferences(c *client.Client, set *StudySet) (int, error) {
+	if c == nil || set == nil {
+		return 0, fmt.Errorf("model: RebindReferences requires non-nil client and StudySet")
+	}
+	list, err := c.Body().List()
+	if err != nil {
+		return 0, fmt.Errorf("model: list document bodies for rebind: %w", err)
+	}
+	live := make(map[string]string, len(list.Bodies))
+	for _, b := range list.Bodies {
+		live[b.Key] = b.Name
+	}
+	return markLiveBodies(set, live), nil
+}
+
+func markLiveBodies(set *StudySet, live map[string]string) int {
+	stale := 0
+	for _, st := range set.Studies {
+		for i := range st.DesignSpace.Bodies {
+			b := &st.DesignSpace.Bodies[i]
+			if name, ok := live[b.BodyID]; ok {
+				b.Stale = false
+				if name != "" {
+					b.Name = name
+				}
+				continue
+			}
+			b.Stale = true
+			stale++
+		}
+	}
+	return stale
 }

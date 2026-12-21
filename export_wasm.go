@@ -6,21 +6,21 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"sync"
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/wasmaddin"
 	"oblikovati.org/generative/generative/engine"
+	"oblikovati.org/generative/generative/meta"
 )
-
-const addInID = "org.oblikovati.generative"
 
 type wasmGenerative struct {
 	mu  sync.Mutex
 	eng *engine.Engine
 }
 
-func (a *wasmGenerative) ID() string       { return addInID }
+func (a *wasmGenerative) ID() string       { return meta.AddInID }
 func (a *wasmGenerative) Manifest() string { return manifestJSON }
 
 func (a *wasmGenerative) Activate(caller client.Caller) error {
@@ -31,8 +31,14 @@ func (a *wasmGenerative) Activate(caller client.Caller) error {
 	}
 	e := engine.NewEngine(caller)
 	a.eng = e
-	go func() { _ = e.Start() }()
+	go startWasmEngine(e)
 	return nil
+}
+
+func startWasmEngine(e *engine.Engine) {
+	if err := e.Start(); err != nil {
+		slog.Error("generative wasm startup failed", "addInId", meta.AddInID, "err", err)
+	}
 }
 
 func (a *wasmGenerative) Deactivate() error {

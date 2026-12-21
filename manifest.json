@@ -1,5 +1,5 @@
 {
-  "id": "org.oblikovati.generative",
+  "id": "com.oblikovati.generative",
   "displayName": "Oblikovati Generative Design",
   "version": "0.1.0",
   "description": "Local Vulkan 1.3 GPU-accelerated generative topology optimization, multi-manufacturing constraints, Pareto outcome exploration, and watertight NURBS B-Rep reconstruction for Oblikovati.",

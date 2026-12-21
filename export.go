@@ -15,17 +15,17 @@ package main
 */
 import "C"
 import (
+	"log/slog"
 	"sync"
 	"unsafe"
 
 	"oblikovati.org/api"
 	"oblikovati.org/generative/generative/engine"
+	"oblikovati.org/generative/generative/meta"
 )
 
-const addInID = "org.oblikovati.generative"
-
 var (
-	idC  = C.CString(addInID)
+	idC  = C.CString(meta.AddInID)
 	manC = C.CString(manifestJSON)
 
 	mu       sync.Mutex
@@ -35,18 +35,39 @@ var (
 	eng      *engine.Engine
 )
 
+// ObkAddInId returns the reverse-DNS add-in identifier owned by the library.
+//
+//	const char* id = ObkAddInId();
+//
 //export ObkAddInId
 func ObkAddInId() *C.char { return idC }
 
+// ObkAddInManifest returns the embedded manifest JSON string for host discovery.
+//
+//	const char* manifest = ObkAddInManifest();
+//
 //export ObkAddInManifest
 func ObkAddInManifest() *C.char { return manC }
 
+// ObkAddInApiMajor reports the compiled oblikovati.org/api major version.
+//
+//	int major = ObkAddInApiMajor();
+//
 //export ObkAddInApiMajor
 func ObkAddInApiMajor() C.int { return C.int(api.Major()) }
 
+// ObkAddInApiMinor reports the compiled oblikovati.org/api minor version.
+//
+//	int minor = ObkAddInApiMinor();
+//
 //export ObkAddInApiMinor
 func ObkAddInApiMinor() C.int { return C.int(api.Minor()) }
 
+// ObkAddInActivate binds the host RPC callbacks and starts workbench setup on a
+// worker goroutine so the host session goroutine is never blocked.
+//
+//	int rc = ObkAddInActivate(hostCallFn, hostFreeFn);
+//
 //export ObkAddInActivate
 func ObkAddInActivate(call C.ObkHostCall, freeFn C.ObkHostFree) C.int {
 	mu.Lock()
@@ -57,12 +78,20 @@ func ObkAddInActivate(call C.ObkHostCall, freeFn C.ObkHostFree) C.int {
 	hostCall, hostFree = call, freeFn
 	e := engine.NewEngine(cgoHostCaller{})
 	eng = e
-	// Activate runs on the host session goroutine before the frame loop starts.
-	// Dispatch setup onto a worker goroutine to prevent deadlocking the host.
-	go func() { _ = e.Start() }()
+	go startEngineAsync(e)
 	return C.OBK_OK
 }
 
+func startEngineAsync(e *engine.Engine) {
+	if err := e.Start(); err != nil {
+		slog.Error("generative add-in startup failed", "addInId", meta.AddInID, "err", err)
+	}
+}
+
+// ObkAddInDeactivate shuts down the active engine and waits for in-flight RPCs.
+//
+//	int rc = ObkAddInDeactivate();
+//
 //export ObkAddInDeactivate
 func ObkAddInDeactivate() C.int {
 	mu.Lock()
@@ -79,6 +108,10 @@ func ObkAddInDeactivate() C.int {
 	return C.OBK_OK
 }
 
+// ObkAddInNotify enqueues one host push-event JSON payload onto the FIFO worker loop.
+//
+//	int rc = ObkAddInNotify(eventBytes, eventLen);
+//
 //export ObkAddInNotify
 func ObkAddInNotify(ev *C.uint8_t, n C.int) C.int {
 	mu.Lock()
@@ -91,6 +124,10 @@ func ObkAddInNotify(ev *C.uint8_t, n C.int) C.int {
 	return C.OBK_OK
 }
 
+// ObkAddInAutomation dispatches a cross-add-in automation RPC to the active engine.
+//
+//	int rc = ObkAddInAutomation(method, req, reqLen, &resp, &respLen);
+//
 //export ObkAddInAutomation
 func ObkAddInAutomation(method *C.char, req *C.uint8_t, reqLen C.int, resp **C.uint8_t, respLen *C.int) C.int {
 	mu.Lock()
@@ -120,6 +157,10 @@ func writeCResp(payload []byte, resp **C.uint8_t, respLen *C.int, code C.int) C.
 	return code
 }
 
+// ObkFree releases a response buffer previously allocated by ObkAddInAutomation.
+//
+//	ObkFree(respBuf);
+//
 //export ObkFree
 func ObkFree(p *C.uint8_t) { C.free(unsafe.Pointer(p)) }
 

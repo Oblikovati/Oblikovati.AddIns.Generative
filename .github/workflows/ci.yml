@@ -16,39 +16,24 @@ jobs:
   spdx:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - name: Check Apache-2.0 SPDX headers
         run: python3 scripts/add-spdx-headers.py --check
 
   lint:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/siblings
+      - uses: ./.github/actions/vulkan
       - name: Load CI package sets
         run: grep -E '^[A-Z_]+=' .github/ci-packages.env | tr -d '\r' >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
@@ -57,21 +42,17 @@ jobs:
           args: --build-tags="" ${{ env.CI_LINT_PKGS }}
 
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: "0"
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -87,52 +68,45 @@ jobs:
     env:
       CGO_ENABLED: "1"
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/siblings
+      - uses: ./.github/actions/vulkan
       - name: Load CI package sets
         run: grep -E '^[A-Z_]+=' .github/ci-packages.env | tr -d '\r' >> "$GITHUB_ENV"
       - name: Run race detector
         run: go test -race -count=1 $CI_RACE_PKGS
 
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: "1"
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/siblings
+      - uses: ./.github/actions/vulkan
       - name: Build native c-shared library
         run: |
+          EXT=so
+          [ "$RUNNER_OS" = "Windows" ] && EXT=dll
+          [ "$RUNNER_OS" = "macOS" ] && EXT=dylib
           mkdir -p build
-          go build -buildmode=c-shared -o build/oblikovati-generative.so .
+          go build -buildmode=c-shared -o "build/oblikovati-generative.$EXT" .
 
   build-wasm:
     runs-on: ubuntu-latest
@@ -141,17 +115,9 @@ jobs:
       GOARCH: wasm
       CGO_ENABLED: "0"
     steps:
-      - name: Checkout SHA-256 repository
+      - uses: actions/checkout@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
-          git checkout --detach FETCH_HEAD
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod

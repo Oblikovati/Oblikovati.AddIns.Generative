@@ -25,10 +25,10 @@ linters:
         - pattern: ^fmt\.Print.*$
           msg: use log/slog for diagnostics; no stdout printing in add-in code
     funlen:
-      lines: 30
-      statements: 20
+      lines: 20
+      statements: 16
     gocyclo:
-      min-complexity: 12
+      min-complexity: 10
     revive:
       rules:
         - name: exported
@@ -51,7 +51,6 @@ linters:
           - revive
         text: stutters
       - linters:
-          - funlen
           - gocritic
         path: hostcaller\.go
       - linters:

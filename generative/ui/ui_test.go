@@ -3,29 +3,37 @@
 package ui_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"oblikovati.org/api/client"
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/ui"
 )
 
 type fakeUIHost struct {
-	failOn string
-	calls  []string
+	failOn     string
+	calls      []string
+	lastWindow wire.DockableWindowSpec
 }
 
-func (f *fakeUIHost) Call(method string, _ []byte) ([]byte, error) {
+func (f *fakeUIHost) Call(method string, req []byte) ([]byte, error) {
 	f.calls = append(f.calls, method)
 	if f.failOn != "" && method == f.failOn {
 		return nil, errors.New("simulated host failure")
 	}
+	if method == wire.MethodDockableWindowsSet {
+		var args wire.SetDockableWindowArgs
+		_ = json.Unmarshal(req, &args)
+		f.lastWindow = args.Window
+	}
 	return []byte(`{"ok":true}`), nil
 }
 
-func TestRegisterWorkbenchAndErrorPaths(t *testing.T) {
+func TestRegisterWorkbenchContract(t *testing.T) {
 	if err := ui.RegisterWorkbench(nil); err == nil {
 		t.Fatal("expected error for nil client")
 	}
@@ -33,55 +41,66 @@ func TestRegisterWorkbenchAndErrorPaths(t *testing.T) {
 	if err := ui.RegisterWorkbench(client.New(host)); err != nil {
 		t.Fatalf("RegisterWorkbench failed: %v", err)
 	}
-	if len(host.calls) < 13 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
+	if len(host.calls) != 13 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
 		t.Fatalf("unexpected registration call sequence: %v", host.calls)
 	}
-
-	failEnv := &fakeUIHost{failOn: wire.MethodUIRegisterParallelEnvironment}
-	if err := ui.RegisterWorkbench(client.New(failEnv)); err == nil {
-		t.Fatal("expected error when RegisterParallelEnvironment fails")
+	if err := ui.RegisterWorkbench(client.New(&fakeUIHost{failOn: wire.MethodUIRegisterParallelEnvironment})); err == nil {
+		t.Fatal("expected error on env failure")
 	}
-
-	failCmd := &fakeUIHost{failOn: wire.MethodCommandsCreate}
-	if err := ui.RegisterWorkbench(client.New(failCmd)); err == nil {
-		t.Fatal("expected error when Commands.Create fails")
+	if err := ui.RegisterWorkbench(client.New(&fakeUIHost{failOn: wire.MethodCommandsCreate})); err == nil {
+		t.Fatal("expected error on command failure")
 	}
 }
 
-func TestBrowserInspectorAndDiagnostics(t *testing.T) {
+func TestNodeRefAndBrowserInspectorMonitor(t *testing.T) {
+	id := ui.FormatNodeRef(ui.NodeBody, "STUDY_1", "B1")
+	ref, ok := ui.ParseNodeRef(id)
+	if !ok || ref.Kind != ui.NodeBody || ref.StudyID != "STUDY_1" || ref.EntityID != "B1" {
+		t.Fatalf("unexpected parsed NodeRef: %+v ok=%v", ref, ok)
+	}
+	if _, ok := ui.ParseNodeRef("invalid"); ok {
+		t.Fatal("expected invalid NodeRef to fail")
+	}
+
 	host := &fakeUIHost{}
 	cli := client.New(host)
-
 	set := model.NewDefaultStudySet()
 	st := set.ActiveStudy()
 	_ = model.AssignBodyRole(st, "B1", "Boss", model.RolePreserve)
+	_ = model.AssignBodyRole(st, "B2", "Fluid", model.RoleFluidPath)
 	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SX", Name: "YZ", Normal: model.Vec3{X: 1}})
 
 	if err := ui.RefreshStudyBrowser(cli, set); err != nil {
 		t.Fatalf("RefreshStudyBrowser failed: %v", err)
 	}
 	if err := ui.RefreshStudyBrowser(cli, nil); err != nil {
-		t.Fatalf("RefreshStudyBrowser(nil set) should be no-op: %v", err)
+		t.Fatalf("RefreshStudyBrowser(nil) should be no-op: %v", err)
 	}
 	if err := ui.RefreshStudyBrowser(nil, set); err == nil {
-		t.Fatal("expected error for nil client in RefreshStudyBrowser")
+		t.Fatal("expected error for nil client")
 	}
 
-	if err := ui.RefreshStudyInspector(cli, st); err != nil {
+	if err := ui.RefreshStudyInspector(cli, st, false); err != nil {
 		t.Fatalf("RefreshStudyInspector failed: %v", err)
 	}
-	if err := ui.RefreshStudyInspector(cli, nil); err != nil {
+	if host.lastWindow.Visible || host.lastWindow.Placement == nil || host.lastWindow.Placement.Startup != types.StartupWithEnvironment || host.lastWindow.Footer == nil {
+		t.Fatalf("inspector must use StartupWithEnvironment, Visible=false on cold start, and Footer CTA: %+v", host.lastWindow)
+	}
+	if err := ui.RefreshStudyInspector(cli, nil, false); err != nil {
 		t.Fatalf("RefreshStudyInspector(nil study) should be no-op: %v", err)
 	}
-	if err := ui.RefreshStudyInspector(nil, st); err == nil {
-		t.Fatal("expected error for nil client in RefreshStudyInspector")
+	if err := ui.RefreshStudyInspector(nil, st, false); err == nil {
+		t.Fatal("expected error for nil client")
 	}
 
-	rep := model.EvaluatePreCheck(st)
-	if err := ui.ShowPreCheckDiagnostics(cli, rep); err != nil {
-		t.Fatalf("ShowPreCheckDiagnostics failed: %v", err)
+	rep := model.EvaluatePreCheck(st, nil)
+	if err := ui.ShowMonitorAndPreCheck(cli, rep, nil, false); err != nil {
+		t.Fatalf("ShowMonitorAndPreCheck failed: %v", err)
 	}
-	if err := ui.ShowPreCheckDiagnostics(nil, rep); err == nil {
-		t.Fatal("expected error for nil client in ShowPreCheckDiagnostics")
+	if host.lastWindow.Visible || host.lastWindow.Placement.Startup != types.StartupWithEnvironment {
+		t.Fatalf("monitor dock must use StartupWithEnvironment and Visible=false at cold start: %+v", host.lastWindow)
+	}
+	if err := ui.ShowMonitorAndPreCheck(nil, rep, nil, false); err == nil {
+		t.Fatal("expected error for nil client")
 	}
 }

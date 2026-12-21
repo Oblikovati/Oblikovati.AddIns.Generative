@@ -9,112 +9,78 @@ import (
 
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/engine"
-	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/ui"
 )
 
 type fakeHostCaller struct {
 	mu      sync.Mutex
 	methods []string
+	visible []bool
 }
 
-func (f *fakeHostCaller) Call(method string, _ []byte) ([]byte, error) {
+func (f *fakeHostCaller) Call(method string, req []byte) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.methods = append(f.methods, method)
 	if method == wire.MethodAttributesGet {
 		return []byte(`{"found":false}`), nil
 	}
+	if method == wire.MethodDockableWindowsSet {
+		var args wire.SetDockableWindowArgs
+		_ = json.Unmarshal(req, &args)
+		f.visible = append(f.visible, args.Window.Visible)
+	}
 	return []byte(`{"ok":true}`), nil
 }
 
-func TestEngineLifecycleAndAutomation(t *testing.T) {
+func TestEngineColdStartupKeepsDocksHidden(t *testing.T) {
 	host := &fakeHostCaller{}
 	eng := engine.NewEngine(host)
 	if err := eng.Start(); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
-
-	raw, err := eng.Automation("generative.status", nil)
-	if err != nil {
-		t.Fatalf("Automation(generative.status) failed: %v", err)
+	for i, vis := range host.visible {
+		if vis {
+			t.Fatalf("cold startup dock %d opened Visible=true before environment entry", i)
+		}
 	}
-	var status engine.StatusResponse
-	if err := json.Unmarshal(raw, &status); err != nil {
-		t.Fatalf("unmarshal status: %v", err)
+	if _, err := eng.Automation("generative.status", nil); err == nil {
+		t.Fatal("expected Automation to reject unrequested v0.1 RPC methods")
 	}
-	if status.AddInID != "org.oblikovati.generative" || !status.Active || status.StudyCount != 1 {
-		t.Fatalf("unexpected status: %+v", status)
-	}
-
-	listRaw, err := eng.Automation("generative.study.list", nil)
-	if err != nil {
-		t.Fatalf("Automation(generative.study.list) failed: %v", err)
-	}
-	if set, err := model.UnmarshalStudySet(listRaw); err != nil || len(set.Studies) != 1 {
-		t.Fatalf("invalid study list response: %v", err)
-	}
-
-	pcRaw, err := eng.Automation("generative.precheck", nil)
-	if err != nil {
-		t.Fatalf("Automation(generative.precheck) failed: %v", err)
-	}
-	var rep model.PreCheckReport
-	if err := json.Unmarshal(pcRaw, &rep); err != nil || rep.Ready {
-		t.Fatalf("expected non-ready default precheck report, got %+v err=%v", rep, err)
-	}
-
 	eng.Shutdown()
+	eng.Shutdown() // idempotent
 	if err := eng.Start(); err != nil {
 		t.Fatalf("Start after Shutdown should be no-op, got %v", err)
 	}
 }
 
-func TestEngineEventsCommandsAndPanelUpdates(t *testing.T) {
+func TestEngineFIFOCommandsPanelBrowserAndTheme(t *testing.T) {
 	host := &fakeHostCaller{}
 	eng := engine.NewEngine(host)
 	_ = eng.Start()
 
-	sendEvent := func(raw []byte, err error) {
+	send := func(raw []byte, err error) {
 		if err != nil {
 			t.Fatalf("marshal event: %v", err)
 		}
 		eng.Notify(raw)
 	}
-	sendEvent(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdNewStudy}))
-	sendEvent(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdCloneStudy}))
-	sendEvent(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdSaveStudies}))
-	sendEvent(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: ui.CmdRunPreCheck}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlSafetyFactor, Value: "3.5"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlTargetMass, Value: "1.25"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlMaxDisplacement, Value: "0.5"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlMinModalHz, Value: "250"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlMinBuckling, Value: "4.0"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: "unknown", Value: "1"}))
-	sendEvent(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlSafetyFactor, Value: "nan-text"}))
-	sendEvent(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: "study:STUDY_1"}))
-	sendEvent(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: "ds:STUDY_1"}))
+	for _, cmd := range []string{
+		ui.CmdNewStudy, ui.CmdCloneStudy, ui.CmdSaveStudies, ui.CmdEditModel,
+		ui.CmdAssignPreserve, ui.CmdAssignObstacle, ui.CmdAssignStarting,
+		ui.CmdAddSymmetry, ui.CmdCriteria, ui.CmdRunPreCheck, ui.CmdExplore, ui.CmdFinish,
+		"generative.unknownCmd",
+	} {
+		send(json.Marshal(wire.CommandStartedEvent{Type: wire.EventCommandStarted, Command: cmd}))
+	}
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlSafetyFactor, Value: "3.5"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlSafetyFactor, Value: "-1"}))
+	send(json.Marshal(wire.PanelValueChangedEvent{Type: wire.EventPanelValueChanged, ControlId: ui.CtrlSafetyFactor, Value: "nan"}))
+	send(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: ui.FormatNodeRef(ui.NodeStudy, "STUDY_1", "")}))
+	send(json.Marshal(wire.BrowserNodeEvent{Type: wire.EventBrowserNode, Node: "ds:STUDY_1"}))
+	send(json.Marshal(wire.ThemeChangedEvent{Type: wire.EventThemeChanged, Theme: wire.ThemeView{Name: "Light", Kind: "light"}}))
 	eng.Notify([]byte(`not-json`))
+	eng.Notify(nil)
 	eng.Shutdown()
 	eng.Notify([]byte(`{"type":"commandStarted"}`))
-
-	raw, err := eng.Automation("generative.status", nil)
-	if err != nil {
-		t.Fatalf("status failed: %v", err)
-	}
-	var st engine.StatusResponse
-	_ = json.Unmarshal(raw, &st)
-	if st.StudyCount != 3 {
-		t.Fatalf("expected 3 studies after New + Clone, got %d", st.StudyCount)
-	}
-}
-
-func TestEngineAutomationErrors(t *testing.T) {
-	eng := engine.NewEngine(&fakeHostCaller{})
-	if _, err := eng.Automation("", nil); err == nil {
-		t.Fatal("expected error for empty method")
-	}
-	if _, err := eng.Automation("generative.nope", nil); err == nil {
-		t.Fatal("expected error for unknown method")
-	}
 }

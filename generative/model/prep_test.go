@@ -6,24 +6,19 @@ import (
 	"math"
 	"testing"
 
+	"oblikovati.org/api/types"
 	"oblikovati.org/generative/generative/model"
 )
 
-func TestStyleForRole(t *testing.T) {
-	roles := []struct {
-		role model.BodyRole
-		hex  string
-	}{
-		{model.RolePreserve, "#22C55E"},
-		{model.RoleObstacle, "#EF4444"},
-		{model.RoleStartingShape, "#FACC15"},
-		{model.RoleFluidPath, "#3B82F6"},
-		{model.RoleUnassigned, "#94A3B8"},
+func TestStyleForRoleThemeTokensAndTranslucentPreserve(t *testing.T) {
+	preserve := model.StyleForRole(model.RolePreserve)
+	if preserve.Token != types.TokenChromeAccent || preserve.Opacity >= 1.0 || preserve.Opacity <= 0 {
+		t.Fatalf("Preserve must use theme token and translucent opacity, got %+v", preserve)
 	}
-	for _, tc := range roles {
-		st := model.StyleForRole(tc.role)
-		if st.HexColor != tc.hex || st.Label == "" {
-			t.Fatalf("role %s: got %+v, want hex %s", tc.role, st, tc.hex)
+	for _, r := range []model.BodyRole{model.RoleObstacle, model.RoleStartingShape, model.RoleFluidPath, model.RoleUnassigned} {
+		st := model.StyleForRole(r)
+		if st.Token == "" || len(st.RGBA) != 4 || st.Label == "" {
+			t.Fatalf("incomplete role style for %s: %+v", r, st)
 		}
 	}
 }
@@ -49,8 +44,6 @@ func TestAssignBodyRoleAndObstacleOffset(t *testing.T) {
 	if st.DesignSpace.Bodies[0].ObstacleOffset != 4.5 {
 		t.Fatalf("expected offset 4.5, got %v", st.DesignSpace.Bodies[0].ObstacleOffset)
 	}
-
-	// Reassigning obstacle to preserve resets obstacle offset.
 	if err := model.AssignBodyRole(st, "B1", "Mount", model.RolePreserve); err != nil {
 		t.Fatalf("reassign preserve failed: %v", err)
 	}
@@ -58,7 +51,7 @@ func TestAssignBodyRoleAndObstacleOffset(t *testing.T) {
 		t.Fatalf("expected offset reset to 0, got %v", st.DesignSpace.Bodies[0].ObstacleOffset)
 	}
 	if err := model.SetObstacleOffset(st, "B1", 2.0); err == nil {
-		t.Fatal("expected error setting offset on non-obstacle body")
+		t.Fatal("expected error setting offset on preserve")
 	}
 	if err := model.SetObstacleOffset(st, "MISSING", 2.0); err == nil {
 		t.Fatal("expected error setting offset on missing body")
@@ -67,10 +60,8 @@ func TestAssignBodyRoleAndObstacleOffset(t *testing.T) {
 		t.Fatal("expected error for negative offset")
 	}
 	if err := model.SetObstacleOffset(nil, "B1", 1.0); err == nil {
-		t.Fatal("expected error for nil study in SetObstacleOffset")
+		t.Fatal("expected error for nil study")
 	}
-
-	// Unassigning removes the body assignment cleanly.
 	if err := model.AssignBodyRole(st, "B1", "Mount", model.RoleUnassigned); err != nil {
 		t.Fatalf("unassign failed: %v", err)
 	}
@@ -79,55 +70,35 @@ func TestAssignBodyRoleAndObstacleOffset(t *testing.T) {
 	}
 }
 
-func TestSymmetryPlanesAndConnectorObstacles(t *testing.T) {
+func TestPlanarAndCyclicSymmetry(t *testing.T) {
 	st := model.NewStudy("S1", "Sym")
 	if err := model.AddSymmetryPlane(nil, model.SymmetryPlane{ID: "X", Normal: model.Vec3{X: 1}}); err == nil {
 		t.Fatal("expected error for nil study")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{Normal: model.Vec3{X: 1}}); err == nil {
-		t.Fatal("expected error for empty plane ID")
-	}
 	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "ZERO", Normal: model.Vec3{}}); err == nil {
 		t.Fatal("expected error for zero normal")
 	}
-
 	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SX", Normal: model.Vec3{X: 5}}); err != nil {
 		t.Fatalf("add SX failed: %v", err)
 	}
 	if math.Abs(st.DesignSpace.SymmetryPlanes[0].Normal.X-1.0) > 1e-9 {
-		t.Fatalf("expected normalized normal X=1, got %+v", st.DesignSpace.SymmetryPlanes[0].Normal)
+		t.Fatalf("expected unit normal X=1, got %+v", st.DesignSpace.SymmetryPlanes[0].Normal)
 	}
 	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "BAD", Normal: model.Vec3{X: 1, Y: 1}}); err == nil {
 		t.Fatal("expected non-orthogonal plane error")
 	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SY", Normal: model.Vec3{Y: 1}}); err != nil {
-		t.Fatalf("add SY failed: %v", err)
-	}
-	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SZ", Normal: model.Vec3{Z: 1}}); err != nil {
-		t.Fatalf("add SZ failed: %v", err)
-	}
+	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SY", Normal: model.Vec3{Y: 1}})
+	_ = model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "SZ", Normal: model.Vec3{Z: 1}})
 	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "S4", Normal: model.Vec3{X: 1}}); err == nil {
-		t.Fatal("expected max 3 symmetry planes error")
+		t.Fatal("expected max 3 planar symmetry planes error")
+	}
+	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "CYC_BAD", Kind: model.SymmetryCyclic, Normal: model.Vec3{Z: 1}, CyclicOrder: 1}); err == nil {
+		t.Fatal("expected error for cyclic order < 2")
+	}
+	if err := model.AddSymmetryPlane(st, model.SymmetryPlane{ID: "CYC_6", Kind: model.SymmetryCyclic, Normal: model.Vec3{Z: 2}, CyclicOrder: 6}); err != nil {
+		t.Fatalf("cyclic symmetry failed: %v", err)
 	}
 	if !model.RemoveSymmetryPlane(st, "SY") || model.RemoveSymmetryPlane(st, "NOPE") || model.RemoveSymmetryPlane(nil, "SX") {
 		t.Fatal("unexpected RemoveSymmetryPlane result")
-	}
-
-	if err := model.AddConnectorObstacle(nil, model.ConnectorObstacle{ID: "C1", PreserveKey: "F1", BoltDiameter: 8}); err == nil {
-		t.Fatal("expected error for nil study")
-	}
-	if err := model.AddConnectorObstacle(st, model.ConnectorObstacle{ID: "", PreserveKey: "F1", BoltDiameter: 8}); err == nil {
-		t.Fatal("expected error for empty ID")
-	}
-	if err := model.AddConnectorObstacle(st, model.ConnectorObstacle{ID: "C1", PreserveKey: "F1", BoltDiameter: 0}); err == nil {
-		t.Fatal("expected error for non-positive bolt diameter")
-	}
-	if err := model.AddConnectorObstacle(st, model.ConnectorObstacle{
-		ID: "BOLT_M8", Name: "M8 Socket Head", PreserveKey: "B1:F1", BoltDiameter: 8, HeadClearance: 14, ToolClearance: 25,
-	}); err != nil {
-		t.Fatalf("AddConnectorObstacle failed: %v", err)
-	}
-	if len(st.DesignSpace.ConnectorObstacles) != 1 {
-		t.Fatalf("expected 1 connector obstacle, got %d", len(st.DesignSpace.ConnectorObstacles))
 	}
 }

@@ -8,6 +8,8 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 )
 
 // SchemaVersion is the persisted StudySet JSON schema version stored in .opd attributes.
@@ -19,15 +21,41 @@ type BodyRole string
 const (
 	// RoleUnassigned marks a body excluded from the generative domain.
 	RoleUnassigned BodyRole = "unassigned"
-	// RolePreserve marks a body that must remain solid in every outcome (green).
+	// RolePreserve marks a body that must remain solid in every outcome.
 	RolePreserve BodyRole = "preserve"
-	// RoleObstacle marks a keep-out void volume where material cannot grow (red).
+	// RoleObstacle marks a keep-out void volume where material cannot grow.
 	RoleObstacle BodyRole = "obstacle"
-	// RoleStartingShape marks an optional initial material seed volume (yellow).
+	// RoleStartingShape marks an optional initial material seed volume.
 	RoleStartingShape BodyRole = "startingShape"
-	// RoleFluidPath marks a fluid-domain body for coupled CFD studies (blue).
+	// RoleFluidPath marks a fluid-domain body for coupled CFD studies.
 	RoleFluidPath BodyRole = "fluidPath"
 )
+
+// SynthesisResolution selects the voxel discretization fidelity for a study.
+type SynthesisResolution string
+
+const (
+	// ResolutionCoarse uses 4.0 mm nominal voxel pitch (fast exploration).
+	ResolutionCoarse SynthesisResolution = "coarse"
+	// ResolutionMedium uses 2.0 mm nominal voxel pitch (balanced default).
+	ResolutionMedium SynthesisResolution = "medium"
+	// ResolutionFine uses 1.0 mm nominal voxel pitch (high-detail production).
+	ResolutionFine SynthesisResolution = "fine"
+)
+
+// VoxelPitchMM returns the nominal voxel pitch in millimeters for r.
+//
+//	dx := model.ResolutionMedium.VoxelPitchMM()
+func (r SynthesisResolution) VoxelPitchMM() float64 {
+	switch r {
+	case ResolutionCoarse:
+		return 4.0
+	case ResolutionFine:
+		return 1.0
+	default:
+		return 2.0
+	}
+}
 
 // ObjectiveGoal selects the primary structural optimization objective.
 type ObjectiveGoal string
@@ -37,6 +65,22 @@ const (
 	GoalMinimizeMass ObjectiveGoal = "minimizeMass"
 	// GoalMaximizeStiffness minimizes compliance subject to a target mass budget.
 	GoalMaximizeStiffness ObjectiveGoal = "maximizeStiffness"
+)
+
+// ObjectiveField identifies one editable scalar field on Objective.
+type ObjectiveField string
+
+const (
+	// FieldSafetyFactor addresses Objective.SafetyFactor.
+	FieldSafetyFactor ObjectiveField = "safetyFactor"
+	// FieldTargetMass addresses Objective.TargetMassKg.
+	FieldTargetMass ObjectiveField = "targetMassKg"
+	// FieldMaxDisplacement addresses Objective.MaxDisplacementMM.
+	FieldMaxDisplacement ObjectiveField = "maxDisplacementMm"
+	// FieldMinModalHz addresses Objective.MinModalHz.
+	FieldMinModalHz ObjectiveField = "minModalHz"
+	// FieldMinBuckling addresses Objective.MinBucklingFactor.
+	FieldMinBuckling ObjectiveField = "minBucklingFactor"
 )
 
 // ConstraintKind enumerates the four structural support boundary conditions.
@@ -87,6 +131,16 @@ const (
 	MethodDieCasting ManufacturingMethod = "dieCasting"
 )
 
+// SymmetryKind differentiates planar mirror symmetry from cyclic rotational symmetry.
+type SymmetryKind string
+
+const (
+	// SymmetryPlanar mirrors geometry across an orthogonal work plane.
+	SymmetryPlanar SymmetryKind = "planar"
+	// SymmetryCyclic repeats geometry rotationally around a work axis.
+	SymmetryCyclic SymmetryKind = "cyclic"
+)
+
 // Vec3 represents a 3D Cartesian vector in model units (mm) or unit direction.
 type Vec3 struct {
 	X float64 `json:"x"`
@@ -100,31 +154,24 @@ type BodyAssignment struct {
 	Name           string   `json:"name"`
 	Role           BodyRole `json:"role"`
 	ObstacleOffset float64  `json:"obstacleOffsetMm,omitempty"`
+	Stale          bool     `json:"stale,omitempty"`
 }
 
-// SymmetryPlane defines one planar mirror symmetry constraint in the design space.
+// SymmetryPlane defines one planar mirror or cyclic rotational symmetry constraint.
 type SymmetryPlane struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Origin Vec3   `json:"origin"`
-	Normal Vec3   `json:"normal"`
-}
-
-// ConnectorObstacle records a procedural fastener clearance obstacle linked to a Preserve face.
-type ConnectorObstacle struct {
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	PreserveKey   string  `json:"preserveKey"`
-	BoltDiameter  float64 `json:"boltDiameterMm"`
-	HeadClearance float64 `json:"headClearanceMm"`
-	ToolClearance float64 `json:"toolClearanceMm"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Kind        SymmetryKind `json:"kind,omitempty"`
+	WorkPlaneID string       `json:"workPlaneId,omitempty"`
+	Origin      Vec3         `json:"origin"`
+	Normal      Vec3         `json:"normal"`
+	CyclicOrder int          `json:"cyclicOrder,omitempty"`
 }
 
 // DesignSpace groups Preserve, Obstacle, Starting Shape, Fluid Path, and Symmetry inputs.
 type DesignSpace struct {
-	Bodies             []BodyAssignment    `json:"bodies"`
-	SymmetryPlanes     []SymmetryPlane     `json:"symmetryPlanes,omitempty"`
-	ConnectorObstacles []ConnectorObstacle `json:"connectorObstacles,omitempty"`
+	Bodies         []BodyAssignment `json:"bodies"`
+	SymmetryPlanes []SymmetryPlane  `json:"symmetryPlanes,omitempty"`
 }
 
 // StructuralConstraint binds a displacement boundary condition to a Preserve face key.
@@ -132,6 +179,7 @@ type StructuralConstraint struct {
 	ID      string         `json:"id"`
 	Name    string         `json:"name"`
 	Kind    ConstraintKind `json:"kind"`
+	BodyID  string         `json:"bodyId,omitempty"`
 	FaceKey string         `json:"faceKey"`
 }
 
@@ -140,6 +188,7 @@ type StructuralLoad struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
 	Kind      LoadKind `json:"kind"`
+	BodyID    string   `json:"bodyId,omitempty"`
 	FaceKey   string   `json:"faceKey,omitempty"`
 	Magnitude float64  `json:"magnitude"`
 	Direction Vec3     `json:"direction"`
@@ -189,6 +238,7 @@ type MaterialCandidate struct {
 type Study struct {
 	ID            string              `json:"id"`
 	Name          string              `json:"name"`
+	Resolution    SynthesisResolution `json:"resolution,omitempty"`
 	DesignSpace   DesignSpace         `json:"designSpace"`
 	LoadCases     []LoadCase          `json:"loadCases"`
 	Objective     Objective           `json:"objective"`
@@ -218,38 +268,65 @@ func NewDefaultStudySet() *StudySet {
 }
 
 // NewStudy creates a Study seeded with sensible defaults (Safety Factor 2.0,
-// Unrestricted manufacturing, and 6061-T6 Aluminum).
+// Medium synthesis resolution, Unrestricted manufacturing, and 6061-T6 Aluminum).
 //
 //	s := model.NewStudy("STUDY_2", "Lightweight Bracket")
 func NewStudy(id, name string) *Study {
 	return &Study{
-		ID:   id,
-		Name: name,
-		LoadCases: []LoadCase{{
-			ID:   "LC_1",
-			Name: "Load Case 1",
-		}},
-		Objective: Objective{
-			Goal:         GoalMinimizeMass,
-			SafetyFactor: 2.0,
-		},
-		Manufacturing: []ManufacturingSpec{{
-			Method:  MethodUnrestricted,
-			Enabled: true,
-		}},
-		Materials: []MaterialCandidate{{
-			ID:           "AL_6061_T6",
-			Name:         "Aluminum 6061-T6",
-			YoungsMPa:    68900,
-			Poisson:      0.33,
-			DensityKgM3:  2700,
-			YieldMPa:     276,
-			CostPerKgUSD: 6.5,
-		}},
+		ID:            id,
+		Name:          name,
+		Resolution:    ResolutionMedium,
+		LoadCases:     []LoadCase{{ID: "LC_1", Name: "Load Case 1"}},
+		Objective:     Objective{Goal: GoalMinimizeMass, SafetyFactor: 2.0},
+		Manufacturing: []ManufacturingSpec{{Method: MethodUnrestricted, Enabled: true}},
+		Materials:     []MaterialCandidate{defaultAluminum6061()},
 	}
 }
 
+func defaultAluminum6061() MaterialCandidate {
+	return MaterialCandidate{
+		ID: "AL_6061_T6", Name: "Aluminum 6061-T6",
+		YoungsMPa: 68900, Poisson: 0.33, DensityKgM3: 2700, YieldMPa: 276, CostPerKgUSD: 6.5,
+	}
+}
+
+// SetObjectiveField validates bounds and updates one scalar field on Study.Objective.
+//
+//	err := study.SetObjectiveField(model.FieldSafetyFactor, 2.5)
+func (st *Study) SetObjectiveField(field ObjectiveField, val float64) error {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return fmt.Errorf("model: %s=%v is not finite (expected finite float64)", field, val)
+	}
+	if field == FieldSafetyFactor && val <= 0 {
+		return fmt.Errorf("model: safetyFactor=%v must be > 0", val)
+	}
+	if val < 0 {
+		return fmt.Errorf("model: %s=%v must be >= 0", field, val)
+	}
+	return assignObjectiveField(&st.Objective, field, val)
+}
+
+func assignObjectiveField(obj *Objective, field ObjectiveField, val float64) error {
+	switch field {
+	case FieldSafetyFactor:
+		obj.SafetyFactor = val
+	case FieldTargetMass:
+		obj.TargetMassKg = val
+	case FieldMaxDisplacement:
+		obj.MaxDisplacementMM = val
+	case FieldMinModalHz:
+		obj.MinModalHz = val
+	case FieldMinBuckling:
+		obj.MinBucklingFactor = val
+	default:
+		return fmt.Errorf("model: unknown objective field %q (expected safetyFactor|targetMassKg|maxDisplacementMm|minModalHz|minBucklingFactor)", field)
+	}
+	return nil
+}
+
 // ActiveStudy returns the currently selected study, or nil if the set is empty.
+//
+//	active := set.ActiveStudy()
 func (s *StudySet) ActiveStudy() *Study {
 	for _, st := range s.Studies {
 		if st.ID == s.ActiveStudyID {
@@ -263,6 +340,8 @@ func (s *StudySet) ActiveStudy() *Study {
 }
 
 // AddStudy appends a new default study to the set and marks it active.
+//
+//	st := set.AddStudy("Bracket Rev 2")
 func (s *StudySet) AddStudy(name string) *Study {
 	s.NextSeq++
 	id := fmt.Sprintf("STUDY_%d", s.NextSeq)
@@ -275,7 +354,49 @@ func (s *StudySet) AddStudy(name string) *Study {
 	return st
 }
 
+// RenameStudy changes the display name of the study identified by id.
+//
+//	err := set.RenameStudy("STUDY_1", "Main Bracket")
+func (s *StudySet) RenameStudy(id, newName string) error {
+	if newName == "" {
+		return fmt.Errorf("model: study name must not be empty (got %q)", newName)
+	}
+	for _, st := range s.Studies {
+		if st.ID == id {
+			st.Name = newName
+			return nil
+		}
+	}
+	return fmt.Errorf("model: study %q not found in StudySet", id)
+}
+
+// DeleteStudy removes the study identified by id and selects another active study.
+//
+//	err := set.DeleteStudy("STUDY_2")
+func (s *StudySet) DeleteStudy(id string) error {
+	for i, st := range s.Studies {
+		if st.ID != id {
+			continue
+		}
+		s.Studies = slices.Delete(s.Studies, i, i+1)
+		if s.ActiveStudyID == id {
+			s.ActiveStudyID = firstStudyID(s.Studies)
+		}
+		return nil
+	}
+	return fmt.Errorf("model: study %q not found in StudySet", id)
+}
+
+func firstStudyID(studies []*Study) string {
+	if len(studies) == 0 {
+		return ""
+	}
+	return studies[0].ID
+}
+
 // CloneActiveStudy deep-copies the active study under a new ID and makes it active.
+//
+//	copyStudy, err := set.CloneActiveStudy()
 func (s *StudySet) CloneActiveStudy() (*Study, error) {
 	src := s.ActiveStudy()
 	if src == nil {
@@ -288,13 +409,32 @@ func (s *StudySet) CloneActiveStudy() (*Study, error) {
 	return clone, nil
 }
 
+// CloneLoadCase deep-copies one load case within the active study.
+//
+//	cloned, err := study.CloneLoadCase("LC_1")
+func (st *Study) CloneLoadCase(loadCaseID string) (*LoadCase, error) {
+	for _, lc := range st.LoadCases {
+		if lc.ID != loadCaseID {
+			continue
+		}
+		dup := LoadCase{
+			ID:          fmt.Sprintf("LC_%d", len(st.LoadCases)+1),
+			Name:        lc.Name + " (Copy)",
+			Constraints: append([]StructuralConstraint(nil), lc.Constraints...),
+			Loads:       append([]StructuralLoad(nil), lc.Loads...),
+		}
+		st.LoadCases = append(st.LoadCases, dup)
+		return &st.LoadCases[len(st.LoadCases)-1], nil
+	}
+	return nil, fmt.Errorf("model: load case %q not found in study %q", loadCaseID, st.ID)
+}
+
 func cloneStudy(src *Study, newID, newName string) *Study {
 	out := *src
 	out.ID = newID
 	out.Name = newName
 	out.DesignSpace.Bodies = append([]BodyAssignment(nil), src.DesignSpace.Bodies...)
 	out.DesignSpace.SymmetryPlanes = append([]SymmetryPlane(nil), src.DesignSpace.SymmetryPlanes...)
-	out.DesignSpace.ConnectorObstacles = append([]ConnectorObstacle(nil), src.DesignSpace.ConnectorObstacles...)
 	out.Manufacturing = append([]ManufacturingSpec(nil), src.Manufacturing...)
 	out.Materials = append([]MaterialCandidate(nil), src.Materials...)
 	out.LoadCases = cloneLoadCases(src.LoadCases)

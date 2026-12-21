@@ -6,39 +6,41 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"oblikovati.org/api/types"
 )
 
 const (
 	// MaxSymmetryPlanes limits mirror symmetry to three mutually orthogonal planes.
 	MaxSymmetryPlanes = 3
-	// orthoDotTol is the maximum allowed |n1 . n2| for orthogonal symmetry planes.
-	orthoDotTol = 1e-3
-	// zeroNormTol rejects degenerate symmetry plane normals.
-	zeroNormTol = 1e-9
+	orthoDotTol       = 1e-3
+	zeroNormTol       = 1e-9
 )
 
-// RoleStyle describes the Fusion-standard semantic viewport appearance for a BodyRole.
+// RoleStyle describes the theme-aware semantic viewport appearance for a BodyRole (#5).
 type RoleStyle struct {
-	HexColor string
-	Opacity  float32
-	Label    string
+	Token   types.ThemeToken
+	RGBA    []float32
+	Opacity float32
+	Label   string
 }
 
-// StyleForRole returns the semantic color and opacity for a generative BodyRole.
+// StyleForRole returns the theme token and translucent RGBA overlay for a BodyRole.
+// Preserve Geometry uses translucent green (Opacity 0.45) so underlying CAD faces remain visible.
 //
 //	style := model.StyleForRole(model.RolePreserve)
 func StyleForRole(role BodyRole) RoleStyle {
 	switch role {
 	case RolePreserve:
-		return RoleStyle{HexColor: "#22C55E", Opacity: 1.0, Label: "Preserve Geometry"}
+		return RoleStyle{Token: types.TokenChromeAccent, RGBA: []float32{0.13, 0.77, 0.37, 0.45}, Opacity: 0.45, Label: "Preserve Geometry"}
 	case RoleObstacle:
-		return RoleStyle{HexColor: "#EF4444", Opacity: 0.7, Label: "Obstacle Geometry"}
+		return RoleStyle{Token: types.TokenChromeDanger, RGBA: []float32{0.94, 0.27, 0.27, 0.50}, Opacity: 0.50, Label: "Obstacle Geometry"}
 	case RoleStartingShape:
-		return RoleStyle{HexColor: "#FACC15", Opacity: 0.6, Label: "Starting Shape"}
+		return RoleStyle{Token: types.TokenDimensionSketch, RGBA: []float32{0.98, 0.80, 0.08, 0.40}, Opacity: 0.40, Label: "Starting Shape"}
 	case RoleFluidPath:
-		return RoleStyle{HexColor: "#3B82F6", Opacity: 0.65, Label: "Fluid Path"}
+		return RoleStyle{Token: types.TokenSketchSelected, RGBA: []float32{0.23, 0.51, 0.96, 0.45}, Opacity: 0.45, Label: "Fluid Path"}
 	default:
-		return RoleStyle{HexColor: "#94A3B8", Opacity: 0.4, Label: "Unassigned"}
+		return RoleStyle{Token: types.TokenChromeTextDisabled, RGBA: []float32{0.58, 0.64, 0.72, 0.30}, Opacity: 0.30, Label: "Unassigned"}
 	}
 }
 
@@ -47,14 +49,11 @@ func StyleForRole(role BodyRole) RoleStyle {
 //
 //	err := model.AssignBodyRole(study, "BODY_1", "MountBoss", model.RolePreserve)
 func AssignBodyRole(study *Study, bodyID, name string, role BodyRole) error {
-	if study == nil {
-		return fmt.Errorf("model: nil study (expected non-nil *Study)")
-	}
-	if bodyID == "" {
-		return fmt.Errorf("model: empty bodyID (expected non-empty CAD body key)")
+	if study == nil || bodyID == "" {
+		return fmt.Errorf("model: AssignBodyRole requires non-nil study and non-empty bodyID (got bodyID=%q)", bodyID)
 	}
 	if !isValidRole(role) {
-		return fmt.Errorf("model: unknown body role %q", role)
+		return fmt.Errorf("model: unknown body role %q (expected unassigned|preserve|obstacle|startingShape|fluidPath)", role)
 	}
 	if role == RoleUnassigned {
 		removeBodyAssignment(study, bodyID)
@@ -75,6 +74,10 @@ func SetObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
 	if offsetMM < 0 || math.IsNaN(offsetMM) || math.IsInf(offsetMM, 0) {
 		return fmt.Errorf("model: invalid obstacle offset %v mm (expected finite value >= 0)", offsetMM)
 	}
+	return applyObstacleOffset(study, bodyID, offsetMM)
+}
+
+func applyObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
 	for i := range study.DesignSpace.Bodies {
 		b := &study.DesignSpace.Bodies[i]
 		if b.BodyID != bodyID {
@@ -89,25 +92,43 @@ func SetObstacleOffset(study *Study, bodyID string, offsetMM float64) error {
 	return fmt.Errorf("model: body %q is not assigned in study %q", bodyID, study.ID)
 }
 
-// AddSymmetryPlane registers a normalized planar symmetry constraint on the study.
-// Up to three mutually orthogonal symmetry planes are permitted.
+// AddSymmetryPlane registers a normalized planar mirror or cyclic symmetry
+// constraint on the study. Up to three mutually orthogonal planar planes are allowed.
 //
-//	err := model.AddSymmetryPlane(study, model.SymmetryPlane{ID: "SYM_X", Name: "YZ Plane", Normal: model.Vec3{X: 1}})
+//	err := model.AddSymmetryPlane(study, model.SymmetryPlane{ID: "SYM_X", Name: "YZ", Normal: model.Vec3{X: 1}})
 func AddSymmetryPlane(study *Study, plane SymmetryPlane) error {
-	if study == nil {
-		return fmt.Errorf("model: nil study (expected non-nil *Study)")
+	if study == nil || plane.ID == "" {
+		return fmt.Errorf("model: AddSymmetryPlane requires non-nil study and non-empty plane ID")
 	}
-	if plane.ID == "" {
-		return fmt.Errorf("model: symmetry plane ID must not be empty")
+	if plane.Kind == SymmetryCyclic {
+		return addCyclicSymmetry(study, plane)
 	}
-	if len(study.DesignSpace.SymmetryPlanes) >= MaxSymmetryPlanes {
-		return fmt.Errorf("model: study already has %d symmetry planes (max %d)", len(study.DesignSpace.SymmetryPlanes), MaxSymmetryPlanes)
+	return addPlanarSymmetry(study, plane)
+}
+
+func addPlanarSymmetry(study *Study, plane SymmetryPlane) error {
+	if countPlanarPlanes(study.DesignSpace.SymmetryPlanes) >= MaxSymmetryPlanes {
+		return fmt.Errorf("model: study already has %d planar symmetry planes (max %d)", MaxSymmetryPlanes, MaxSymmetryPlanes)
 	}
 	unit, err := normalizeVec3(plane.Normal)
 	if err != nil {
 		return err
 	}
 	if err := checkOrthogonal(study.DesignSpace.SymmetryPlanes, unit); err != nil {
+		return err
+	}
+	plane.Kind = SymmetryPlanar
+	plane.Normal = unit
+	study.DesignSpace.SymmetryPlanes = append(study.DesignSpace.SymmetryPlanes, plane)
+	return nil
+}
+
+func addCyclicSymmetry(study *Study, plane SymmetryPlane) error {
+	if plane.CyclicOrder < 2 {
+		return fmt.Errorf("model: cyclic symmetry order %d must be >= 2", plane.CyclicOrder)
+	}
+	unit, err := normalizeVec3(plane.Normal)
+	if err != nil {
 		return err
 	}
 	plane.Normal = unit
@@ -131,25 +152,14 @@ func RemoveSymmetryPlane(study *Study, planeID string) bool {
 	return false
 }
 
-// AddConnectorObstacle records a procedural fastener clearance obstacle linked
-// to a Preserve geometry face key.
-//
-//	err := model.AddConnectorObstacle(study, model.ConnectorObstacle{ID: "BOLT_1", PreserveKey: "B1:F1", BoltDiameter: 8})
-func AddConnectorObstacle(study *Study, obs ConnectorObstacle) error {
-	if study == nil {
-		return fmt.Errorf("model: nil study (expected non-nil *Study)")
+func countPlanarPlanes(planes []SymmetryPlane) int {
+	n := 0
+	for _, p := range planes {
+		if p.Kind != SymmetryCyclic {
+			n++
+		}
 	}
-	if obs.ID == "" || obs.PreserveKey == "" {
-		return fmt.Errorf("model: connector obstacle requires non-empty ID and PreserveKey")
-	}
-	if obs.BoltDiameter <= 0 || obs.HeadClearance < 0 || obs.ToolClearance < 0 {
-		return fmt.Errorf(
-			"model: invalid connector dimensions (bolt=%v head=%v tool=%v; expected bolt>0, clearances>=0)",
-			obs.BoltDiameter, obs.HeadClearance, obs.ToolClearance,
-		)
-	}
-	study.DesignSpace.ConnectorObstacles = append(study.DesignSpace.ConnectorObstacles, obs)
-	return nil
+	return n
 }
 
 func isValidRole(r BodyRole) bool {
@@ -181,23 +191,22 @@ func upsertBodyAssignment(study *Study, bodyID, name string, role BodyRole) {
 			return
 		}
 	}
-	study.DesignSpace.Bodies = append(study.DesignSpace.Bodies, BodyAssignment{
-		BodyID: bodyID,
-		Name:   name,
-		Role:   role,
-	})
+	study.DesignSpace.Bodies = append(study.DesignSpace.Bodies, BodyAssignment{BodyID: bodyID, Name: name, Role: role})
 }
 
 func normalizeVec3(v Vec3) (Vec3, error) {
 	norm := math.Sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z)
 	if norm <= zeroNormTol || math.IsNaN(norm) || math.IsInf(norm, 0) {
-		return Vec3{}, fmt.Errorf("model: degenerate symmetry plane normal %+v (expected non-zero vector)", v)
+		return Vec3{}, fmt.Errorf("model: degenerate symmetry axis/normal %+v (expected non-zero vector)", v)
 	}
 	return Vec3{X: v.X / norm, Y: v.Y / norm, Z: v.Z / norm}, nil
 }
 
 func checkOrthogonal(existing []SymmetryPlane, unit Vec3) error {
 	for _, p := range existing {
+		if p.Kind == SymmetryCyclic {
+			continue
+		}
 		dot := math.Abs(p.Normal.X*unit.X + p.Normal.Y*unit.Y + p.Normal.Z*unit.Z)
 		if dot > orthoDotTol {
 			return fmt.Errorf("model: symmetry plane is not orthogonal to %q (|dot|=%.4f > %.4f)", p.ID, dot, orthoDotTol)
