@@ -24,20 +24,22 @@ type RoleStyle struct {
 	Label   string
 }
 
-// StyleForRole returns the theme token and translucent RGBA overlay for a BodyRole.
-// Preserve Geometry uses translucent green (Opacity 0.45) so underlying CAD faces remain visible.
+// StyleForRole returns the translucent 3D role overlay RGBA and label for a BodyRole.
+// 3D engineering role colors (green Preserve, red Obstacle, amber Starting Shape, blue
+// Fluid Path) are kept independent of UI chrome tokens so host theme swaps do not
+// override semantic role hues (#5).
 //
 //	style := model.StyleForRole(model.RolePreserve)
 func StyleForRole(role BodyRole) RoleStyle {
 	switch role {
 	case RolePreserve:
-		return RoleStyle{Token: types.TokenChromeAccent, RGBA: []float32{0.13, 0.77, 0.37, 0.45}, Opacity: 0.45, Label: "Preserve Geometry"}
+		return RoleStyle{RGBA: []float32{0.13, 0.77, 0.37, 0.45}, Opacity: 0.45, Label: "Preserve Geometry"}
 	case RoleObstacle:
-		return RoleStyle{Token: types.TokenChromeDanger, RGBA: []float32{0.94, 0.27, 0.27, 0.50}, Opacity: 0.50, Label: "Obstacle Geometry"}
+		return RoleStyle{RGBA: []float32{0.94, 0.27, 0.27, 0.50}, Opacity: 0.50, Label: "Obstacle Geometry"}
 	case RoleStartingShape:
-		return RoleStyle{Token: types.TokenDimensionSketch, RGBA: []float32{0.98, 0.80, 0.08, 0.40}, Opacity: 0.40, Label: "Starting Shape"}
+		return RoleStyle{RGBA: []float32{0.98, 0.80, 0.08, 0.40}, Opacity: 0.40, Label: "Starting Shape"}
 	case RoleFluidPath:
-		return RoleStyle{Token: types.TokenSketchSelected, RGBA: []float32{0.23, 0.51, 0.96, 0.45}, Opacity: 0.45, Label: "Fluid Path"}
+		return RoleStyle{RGBA: []float32{0.23, 0.51, 0.96, 0.45}, Opacity: 0.45, Label: "Fluid Path"}
 	default:
 		return RoleStyle{Token: types.TokenChromeTextDisabled, RGBA: []float32{0.58, 0.64, 0.72, 0.30}, Opacity: 0.30, Label: "Unassigned"}
 	}

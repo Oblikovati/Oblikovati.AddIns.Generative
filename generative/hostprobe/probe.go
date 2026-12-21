@@ -30,9 +30,14 @@ type ProbeResult struct {
 	Err    error
 }
 
+type probeHandles struct {
+	blank int
+	tool  int
+}
+
 type probeEntry struct {
 	method string
-	call   func(c *client.Client, handle int) error
+	call   func(c *client.Client, h probeHandles) error
 }
 
 // CheckAPIVersion verifies that the linked oblikovati.org/api version meets
@@ -47,7 +52,7 @@ func CheckAPIVersion(major, minor int) error {
 }
 
 // ProbeAll exercises every v0.171.0 wire endpoint required by Generative Design
-// using live-valid transient B-Rep handles and procedural lineage arguments.
+// using two distinct live-valid transient B-Rep handles and procedural lineage arguments.
 //
 //	results, err := hostprobe.ProbeAll(cli)
 func ProbeAll(c *client.Client) ([]ProbeResult, error) {
@@ -57,25 +62,34 @@ func ProbeAll(c *client.Client) ([]ProbeResult, error) {
 	if c == nil {
 		return nil, fmt.Errorf("hostprobe: nil client (expected non-nil *client.Client)")
 	}
-	handle, primRes := createProbePrimitive(c)
-	if handle > 0 {
-		defer func() { _ = c.TransientBRep().Delete(handle) }()
-	}
-	results := append([]ProbeResult{primRes}, runEntries(c, handle, allProbeEntries())...)
+	h, primRes := createProbePrimitives(c)
+	defer releaseProbeHandles(c, h)
+	results := append([]ProbeResult{primRes}, runEntries(c, h, allProbeEntries())...)
 	return results, firstProbeErr(results)
 }
 
-func createProbePrimitive(c *client.Client) (int, ProbeResult) {
-	res, err := c.TransientBRep().CreatePrimitive(wire.CreatePrimitiveArgs{
-		Kind: "block", Min: []float64{0, 0, 0}, Max: []float64{1, 1, 1},
-	})
-	return res.Handle, ProbeResult{Method: wire.MethodBrepCreatePrimitive, OK: err == nil, Err: err}
+func createProbePrimitives(c *client.Client) (probeHandles, ProbeResult) {
+	b1, err := c.TransientBRep().CreatePrimitive(wire.CreatePrimitiveArgs{Kind: "block", Min: []float64{0, 0, 0}, Max: []float64{1, 1, 1}})
+	if err != nil {
+		return probeHandles{}, ProbeResult{Method: wire.MethodBrepCreatePrimitive, OK: false, Err: err}
+	}
+	b2, err := c.TransientBRep().CreatePrimitive(wire.CreatePrimitiveArgs{Kind: "block", Min: []float64{0.5, 0, 0}, Max: []float64{1.5, 1, 1}})
+	return probeHandles{blank: b1.Handle, tool: b2.Handle}, ProbeResult{Method: wire.MethodBrepCreatePrimitive, OK: err == nil, Err: err}
 }
 
-func runEntries(c *client.Client, handle int, entries []probeEntry) []ProbeResult {
+func releaseProbeHandles(c *client.Client, h probeHandles) {
+	if h.blank > 0 {
+		_ = c.TransientBRep().Delete(h.blank)
+	}
+	if h.tool > 0 {
+		_ = c.TransientBRep().Delete(h.tool)
+	}
+}
+
+func runEntries(c *client.Client, h probeHandles, entries []probeEntry) []ProbeResult {
 	results := make([]ProbeResult, 0, len(entries))
 	for _, e := range entries {
-		err := e.call(c, handle)
+		err := e.call(c, h)
 		results = append(results, ProbeResult{Method: e.method, OK: err == nil, Err: err})
 	}
 	return results
@@ -89,16 +103,16 @@ func allProbeEntries() []probeEntry {
 
 func brepQueryProbes() []probeEntry {
 	return []probeEntry{
-		{wire.MethodBrepToDefinition, func(c *client.Client, _ int) error {
+		{wire.MethodBrepToDefinition, func(c *client.Client, _ probeHandles) error {
 			_, err := c.TransientBRep().ToDefinition(wire.BrepToDefinitionArgs{BodyIndex: 0})
 			return err
 		}},
-		{wire.MethodBrepOffsetFaces, func(c *client.Client, h int) error {
-			_, err := c.TransientBRep().OffsetFaces(wire.BrepOffsetFacesArgs{Source: wire.BrepBodyRef{Handle: h}, Distance: 0.1})
+		{wire.MethodBrepOffsetFaces, func(c *client.Client, h probeHandles) error {
+			_, err := c.TransientBRep().OffsetFaces(wire.BrepOffsetFacesArgs{Source: wire.BrepBodyRef{Handle: h.blank}, FaceKeys: []string{"F1"}, Distance: 0.1})
 			return err
 		}},
-		{wire.MethodBrepSectionWithPlane, func(c *client.Client, h int) error {
-			_, err := c.TransientBRep().CreateIntersectionWithPlane(wire.BrepBodyRef{Handle: h}, []float64{0, 0, 0.5}, []float64{0, 0, 1})
+		{wire.MethodBrepSectionWithPlane, func(c *client.Client, h probeHandles) error {
+			_, err := c.TransientBRep().CreateIntersectionWithPlane(wire.BrepBodyRef{Handle: h.blank}, []float64{0, 0, 0.5}, []float64{0, 0, 1})
 			return err
 		}},
 	}
@@ -106,19 +120,19 @@ func brepQueryProbes() []probeEntry {
 
 func brepAuthorProbes() []probeEntry {
 	return []probeEntry{
-		{wire.MethodBrepBoolean, func(c *client.Client, h int) error {
-			_, err := c.TransientBRep().DoBoolean(h, wire.BrepBodyRef{Handle: h}, types.BooleanUnion)
+		{wire.MethodBrepBoolean, func(c *client.Client, h probeHandles) error {
+			_, err := c.TransientBRep().DoBoolean(h.blank, wire.BrepBodyRef{Handle: h.tool}, types.BooleanUnion)
 			return err
 		}},
-		{wire.MethodBrepStitch, func(c *client.Client, h int) error {
-			_, err := c.TransientBRep().Stitch(wire.BrepStitchArgs{Sources: []wire.BrepBodyRef{{Handle: h}}, Tolerance: 1e-4})
+		{wire.MethodBrepStitch, func(c *client.Client, h probeHandles) error {
+			_, err := c.TransientBRep().Stitch(wire.BrepStitchArgs{Sources: []wire.BrepBodyRef{{Handle: h.blank}}, Tolerance: 1e-4})
 			return err
 		}},
-		{wire.MethodBrepSplitFaces, func(c *client.Client, h int) error {
-			_, err := c.TransientBRep().SplitFaces(wire.BrepSplitFacesArgs{Target: wire.BrepBodyRef{Handle: h}})
+		{wire.MethodBrepSplitFaces, func(c *client.Client, h probeHandles) error {
+			_, err := c.TransientBRep().SplitFaces(wire.BrepSplitFacesArgs{Target: wire.BrepBodyRef{Handle: h.blank}, ToolBodies: []wire.BrepBodyRef{{Handle: h.tool}}})
 			return err
 		}},
-		{wire.MethodBrepCreateFromDefinition, func(c *client.Client, _ int) error {
+		{wire.MethodBrepCreateFromDefinition, func(c *client.Client, _ probeHandles) error {
 			_, err := c.TransientBRep().CreateFromDefinition(types.BrepBodyDefinition{})
 			return err
 		}},
@@ -128,39 +142,42 @@ func brepAuthorProbes() []probeEntry {
 
 func uiWorkbenchProbes() []probeEntry {
 	return []probeEntry{
-		{wire.MethodUIRegisterParallelEnvironment, func(c *client.Client, _ int) error {
+		{wire.MethodUIRegisterParallelEnvironment, func(c *client.Client, _ probeHandles) error {
 			_, err := c.UI().RegisterParallelEnvironment(wire.EnvironmentSpec{ID: meta.EnvironmentID, DisplayName: "Generative Design"})
 			return err
 		}},
-		{wire.MethodDockableWindowsSet, func(c *client.Client, _ int) error {
+		{wire.MethodDockableWindowsSet, func(c *client.Client, _ probeHandles) error {
 			_, err := c.DockableWindows().Set(wire.DockableWindowSpec{ID: "probe.dock", Title: "Probe", Dock: types.DockRight, Visible: false})
 			return err
 		}},
-		{wire.MethodTaskPanelClose, func(c *client.Client, _ int) error { _, err := c.TaskPanels().Close("probe"); return err }},
-		{wire.MethodDialogsCloseModal, func(c *client.Client, _ int) error { _, err := c.Dialogs().CloseModal("probe"); return err }},
+		{wire.MethodTaskPanelClose, func(c *client.Client, _ probeHandles) error { _, err := c.TaskPanels().Close("probe"); return err }},
+		{wire.MethodDialogsCloseModal, func(c *client.Client, _ probeHandles) error { _, err := c.Dialogs().CloseModal("probe"); return err }},
 	}
 }
 
 func interactionAndViewProbes() []probeEntry {
 	return []probeEntry{
-		{wire.MethodInteractionBeginPick, func(c *client.Client, _ int) error {
+		{wire.MethodInteractionBeginPick, func(c *client.Client, _ probeHandles) error {
 			_, err := c.Interaction().BeginPick(wire.BeginPickArgs{PickID: "probe"})
 			return err
 		}},
-		{wire.MethodInteractionCancelPick, func(c *client.Client, _ int) error { _, err := c.Interaction().CancelPick("probe"); return err }},
-		{wire.MethodClientGraphicsList, func(c *client.Client, _ int) error { _, err := c.Graphics().List(); return err }},
-		{wire.MethodClientGraphicsListLegends, func(c *client.Client, _ int) error { _, err := c.Graphics().Legends(); return err }},
-		{wire.MethodViewGetClippingPlanes, func(c *client.Client, _ int) error { _, err := c.View().ClippingPlanes(); return err }},
-		{wire.MethodViewSetClippingPlanes, func(c *client.Client, _ int) error {
+		{wire.MethodInteractionCancelPick, func(c *client.Client, _ probeHandles) error {
+			_, err := c.Interaction().CancelPick("probe")
+			return err
+		}},
+		{wire.MethodClientGraphicsList, func(c *client.Client, _ probeHandles) error { _, err := c.Graphics().List(); return err }},
+		{wire.MethodClientGraphicsListLegends, func(c *client.Client, _ probeHandles) error { _, err := c.Graphics().Legends(); return err }},
+		{wire.MethodViewGetClippingPlanes, func(c *client.Client, _ probeHandles) error { _, err := c.View().ClippingPlanes(); return err }},
+		{wire.MethodViewSetClippingPlanes, func(c *client.Client, _ probeHandles) error {
 			_, err := c.View().SetClippingPlanes(wire.SetClippingPlanesArgs{})
 			return err
 		}},
 	}
 }
 
-func probeNonParametricBase(c *client.Client, handle int) error {
+func probeNonParametricBase(c *client.Client, h probeHandles) error {
 	_, err := client.AddFeature(c.Features(), featureargs.NonParametricBaseFeature{
-		BodyHandle:        uint64(max(handle, 1)),
+		BodyHandle:        uint64(max(h.blank, 1)),
 		OutputType:        "solid",
 		ClientID:          meta.AddInID,
 		ClientFeatureID:   "probe.outcome.1",

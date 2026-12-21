@@ -109,4 +109,10 @@ func TestNodeRefBrowserInspectorMonitorAndHighlight(t *testing.T) {
 	if err := ui.HighlightDiagnosticEntity(nil, "B1"); err == nil {
 		t.Fatal("expected error for nil client")
 	}
+	if got := ui.ParsePreCheckRowEntity("PRESERVE_OBSTACLE_OVERLAP:0:B1"); got != "B1" {
+		t.Fatalf("ParsePreCheckRowEntity = %q, want B1", got)
+	}
+	if got := ui.ParsePreCheckRowEntity("bad"); got != "" {
+		t.Fatalf("ParsePreCheckRowEntity(bad) = %q, want empty", got)
+	}
 }

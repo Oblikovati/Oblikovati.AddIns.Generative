@@ -364,7 +364,7 @@ func (s *StudySet) RenameStudy(id, newName string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("model: study %q not found in StudySet", id)
+	return fmt.Errorf("model: study %q not found in StudySet (expected existing study ID)", id)
 }
 
 // DeleteStudy removes the study identified by id and selects another active study.
@@ -381,7 +381,7 @@ func (s *StudySet) DeleteStudy(id string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("model: study %q not found in StudySet", id)
+	return fmt.Errorf("model: study %q not found in StudySet (expected existing study ID)", id)
 }
 
 func firstStudyID(studies []*Study) string {
@@ -397,7 +397,7 @@ func firstStudyID(studies []*Study) string {
 func (s *StudySet) CloneActiveStudy() (*Study, error) {
 	src := s.ActiveStudy()
 	if src == nil {
-		return nil, errors.New("model: cannot clone study from empty StudySet")
+		return nil, errors.New("model: cannot clone study from empty StudySet (expected >= 1 study)")
 	}
 	s.NextSeq++
 	clone := cloneStudy(src, fmt.Sprintf("STUDY_%d", s.NextSeq), src.Name+" (Copy)")
@@ -423,7 +423,7 @@ func (st *Study) CloneLoadCase(loadCaseID string) (*LoadCase, error) {
 		st.LoadCases = append(st.LoadCases, dup)
 		return &st.LoadCases[len(st.LoadCases)-1], nil
 	}
-	return nil, fmt.Errorf("model: load case %q not found in study %q", loadCaseID, st.ID)
+	return nil, fmt.Errorf("model: load case %q not found in study %q (expected existing load case ID)", loadCaseID, st.ID)
 }
 
 func cloneStudy(src *Study, newID, newName string) *Study {

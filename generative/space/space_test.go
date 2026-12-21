@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"oblikovati.org/api/client"
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/space"
@@ -26,7 +27,7 @@ func (f *fakeSpaceHost) Call(method string, req []byte) ([]byte, error) {
 		return nil, errors.New("simulated host error")
 	}
 	switch method {
-	case wire.MethodBrepCopy, wire.MethodBrepOffsetFaces, wire.MethodBrepBoolean, wire.MethodBrepDeleteFaces:
+	case wire.MethodBrepCopy, wire.MethodBrepOffsetFaces, wire.MethodBrepBoolean, wire.MethodBrepDeleteFaces, wire.MethodBrepCreatePrimitive:
 		return json.Marshal(wire.BrepHandleResult{Handle: 7, Stats: wire.BrepBodyStats{Faces: f.faceCount}})
 	case wire.MethodBodyList:
 		return json.Marshal(wire.BodyListResult{Bodies: []wire.BodyInfo{{Key: "B1", Name: "Boss"}, {Key: "B2", Name: "Keepout"}}})
@@ -141,5 +142,22 @@ func TestDefeatureAndWorkPlaneSymmetryGlyphs(t *testing.T) {
 	}
 	if len(st.DesignSpace.SymmetryPlanes) != 2 {
 		t.Fatalf("expected 2 symmetry planes, got %d", len(st.DesignSpace.SymmetryPlanes))
+	}
+}
+
+func TestPlugHoleAndCyclicSymmetry(t *testing.T) {
+	cli := client.New(&fakeSpaceHost{})
+	if h, err := space.PlugHolePrimitive(cli, [3]float64{0, 0, 0}, [3]float64{10, 10, 5}); err != nil || h != 7 {
+		t.Fatalf("PlugHolePrimitive failed: h=%d err=%v", h, err)
+	}
+	if _, err := space.PlugHolePrimitive(nil, [3]float64{}, [3]float64{}); err == nil {
+		t.Fatal("expected error for nil client")
+	}
+	st := model.NewStudy("S1", "Cyc")
+	if err := space.AddCyclicSymmetry(st, "CYC_Z", "Z Axis", types.Vector{Z: 1}, 6); err != nil {
+		t.Fatalf("AddCyclicSymmetry failed: %v", err)
+	}
+	if err := space.AddCyclicSymmetry(nil, "CYC_Z", "Z Axis", types.Vector{Z: 1}, 6); err == nil {
+		t.Fatal("expected error for nil study")
 	}
 }

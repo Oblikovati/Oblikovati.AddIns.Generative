@@ -11,8 +11,16 @@ import (
 	"oblikovati.org/generative/generative/model"
 )
 
-// TaskSymmetryID identifies the floating Symmetry configuration TaskPanel.
-const TaskSymmetryID = "generative.task.symmetry"
+const (
+	// TaskSymmetryID identifies the floating Symmetry configuration TaskPanel.
+	TaskSymmetryID = "generative.task.symmetry"
+	// CtrlSymmetryRef identifies the WorkPlane / Axis picker control in TaskSymmetryID.
+	CtrlSymmetryRef = "refs:symmetry"
+	// CtrlSymmetryKind identifies the Planar/Cyclic segmented control in TaskSymmetryID.
+	CtrlSymmetryKind = "sym:kind"
+	// CtrlSymmetryOrder identifies the cyclic repeat count control in TaskSymmetryID.
+	CtrlSymmetryOrder = "sym:order"
+)
 
 // ShowSymmetryPanel opens a floating TaskPanel using PanelSegmented for the
 // 2-option Planar/Cyclic selector and a cyclic order editor (#5).
@@ -27,8 +35,9 @@ func ShowSymmetryPanel(c *client.Client, study *model.Study) error {
 		Title:   "Symmetry Planes & Cyclic Axis",
 		OKLabel: "Apply",
 		Controls: []wire.PanelControlSpec{
-			{Kind: types.PanelSegmented, ID: "sym:kind", Text: "Type", Value: string(model.SymmetryPlanar), Options: []string{string(model.SymmetryPlanar), string(model.SymmetryCyclic)}},
-			{Kind: types.PanelValueEditor, ID: "sym:order", Text: "Cyclic Order", Value: "4", Min: 2, Max: 64},
+			{Kind: types.PanelSegmented, ID: CtrlSymmetryKind, Text: "Type", Value: string(model.SymmetryPlanar), Options: []string{string(model.SymmetryPlanar), string(model.SymmetryCyclic)}},
+			{Kind: types.PanelReferenceList, ID: CtrlSymmetryRef, Text: "WorkPlane / Axis", Accepts: []string{"plane", "axis"}},
+			{Kind: types.PanelValueEditor, ID: CtrlSymmetryOrder, Text: "Cyclic Order", Value: "4", Min: 2, Max: 64},
 		},
 	}
 	_, err := c.TaskPanels().Show(panel)
@@ -67,7 +76,7 @@ func findWorkPlane(c *client.Client, ref string) (wire.WorkPlaneInfo, error) {
 			return wp, nil
 		}
 	}
-	return wire.WorkPlaneInfo{}, fmt.Errorf("space: work plane %q not found in host document", ref)
+	return wire.WorkPlaneInfo{}, fmt.Errorf("space: work plane %q not found in host document (expected existing WorkPlane ref or name)", ref)
 }
 
 func vecFromSlice(s []float64) types.Vector {
@@ -113,4 +122,20 @@ func orthoBasis(n types.Vector) (types.Vector, types.Vector) {
 	u := types.Vector{X: n.Y*ref.Z - n.Z*ref.Y, Y: n.Z*ref.X - n.X*ref.Z, Z: n.X*ref.Y - n.Y*ref.X}
 	v := types.Vector{X: n.Y*u.Z - n.Z*u.Y, Y: n.Z*u.X - n.X*u.Z, Z: n.X*u.Y - n.Y*u.X}
 	return u, v
+}
+
+// AddCyclicSymmetry registers a rotational cyclic symmetry axis on study (#5).
+//
+//	err := space.AddCyclicSymmetry(study, "CYC_Z", "Z Axis", types.Vector{Z: 1}, 6)
+func AddCyclicSymmetry(study *model.Study, id, name string, axis types.Vector, order int) error {
+	if study == nil {
+		return fmt.Errorf("space: AddCyclicSymmetry got nil study (expected non-nil *model.Study)")
+	}
+	plane := model.SymmetryPlane{
+		ID:          id,
+		Name:        name,
+		Kind:        model.SymmetryCyclic,
+		CyclicOrder: order,
+	}
+	return study.AddSymmetryPlane(plane, axis)
 }

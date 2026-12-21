@@ -12,8 +12,23 @@ import (
 	"oblikovati.org/generative/generative/model"
 )
 
-// MonitorLogControlID identifies the collapsible PanelLogView in the bottom dock.
-const MonitorLogControlID = "log:generative.monitor"
+const (
+	// MonitorLogControlID identifies the collapsible PanelLogView in the bottom dock.
+	MonitorLogControlID = "log:generative.monitor"
+	// CtrlPreCheckTable identifies the clickable Pre-Check diagnostics PanelTable.
+	CtrlPreCheckTable = "table:precheck"
+)
+
+// ParsePreCheckRowEntity extracts the CAD EntityID embedded in a Pre-Check table row key.
+//
+//	entityID := ui.ParsePreCheckRowEntity("PRESERVE_OBSTACLE_OVERLAP:0:B1")
+func ParsePreCheckRowEntity(rowKey string) string {
+	parts := strings.SplitN(rowKey, ":", 3)
+	if len(parts) < 3 {
+		return ""
+	}
+	return parts[2]
+}
 
 // ShowMonitorAndPreCheck updates the Bottom-dock tabbed Monitor & Pre-Check
 // window using StartupWithEnvironment placement so it never clutters cold startup.
@@ -64,7 +79,7 @@ func buildMonitorSpec(rep model.PreCheckReport, logs []wire.LogLineSpec, visible
 			Kind: types.PanelTabs,
 			ID:   "tabs:monitor",
 			Children: []wire.PanelControlSpec{
-				{Kind: types.PanelTable, ID: "table:precheck", Title: "Pre-Check", TableColumns: []string{"Severity", "Code", "Entity", "Message", "Remediation"}, TableRows: preCheckRows(rep)},
+				{Kind: types.PanelTable, ID: CtrlPreCheckTable, Title: "Pre-Check", TableColumns: []string{"Severity", "Code", "Entity", "Message", "Remediation"}, TableRows: preCheckRows(rep)},
 				{Kind: types.PanelPlot, ID: "plot:convergence", Title: "Convergence"},
 				{Kind: types.PanelLogView, ID: MonitorLogControlID, Title: "Solver Log", Collapsed: true, LogLines: logs, MaxLogLines: 500},
 			},
@@ -76,7 +91,7 @@ func preCheckRows(rep model.PreCheckReport) []wire.TableRow {
 	rows := make([]wire.TableRow, 0, len(rep.Diagnostics))
 	for i, d := range rep.Diagnostics {
 		rows = append(rows, wire.TableRow{
-			Key:   fmt.Sprintf("%s_%d", d.Code, i),
+			Key:   fmt.Sprintf("%s:%d:%s", d.Code, i, d.EntityID),
 			Cells: []string{strings.ToUpper(string(d.Severity)), d.Code, d.EntityID, d.Message, d.Remediation},
 		})
 	}

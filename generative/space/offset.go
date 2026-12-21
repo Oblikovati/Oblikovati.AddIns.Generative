@@ -12,8 +12,14 @@ import (
 	"oblikovati.org/generative/generative/model"
 )
 
-// TaskObstacleOffsetID identifies the floating Obstacle Offset TaskPanel.
-const TaskObstacleOffsetID = "generative.task.obstacleOffset"
+const (
+	// TaskObstacleOffsetID identifies the floating Obstacle Offset TaskPanel.
+	TaskObstacleOffsetID = "generative.task.obstacleOffset"
+	// CtrlOffsetMM identifies the clearance offset editor control in TaskObstacleOffsetID.
+	CtrlOffsetMM = "offset:mm"
+	// mmToCm converts millimeters (UI/model units) to host database units (cm).
+	mmToCm = 0.1
+)
 
 // OffsetRegistry tracks live transient offset handles per Obstacle body key so
 // handles are freed on update/shutdown and fed into Pre-Check overlap tests (#5).
@@ -70,7 +76,7 @@ func ShowObstacleOffsetPanel(c *client.Client) error {
 		OKLabel: "Apply",
 		Controls: []wire.PanelControlSpec{
 			{Kind: types.PanelReferenceList, ID: "refs:obstacle", Text: "Obstacle Body", Accepts: []string{"body", "face"}},
-			{Kind: types.PanelValueEditor, ID: "offset:mm", Text: "Clearance Offset", Value: "2.0", Min: 0, Max: 200, Unit: "mm"},
+			{Kind: types.PanelValueEditor, ID: CtrlOffsetMM, Text: "Clearance Offset", Value: "2.0", Min: 0, Max: 200, Unit: "mm"},
 		},
 	}
 	_, err := c.TaskPanels().Show(panel)
@@ -92,7 +98,7 @@ func CreateObstacleOffset(c *client.Client, reg *OffsetRegistry, study *model.St
 	res, err := c.TransientBRep().OffsetFaces(wire.BrepOffsetFacesArgs{
 		Source:   wire.BrepBodyRef{BodyIndex: &idx},
 		FaceKeys: faceKeys,
-		Distance: offsetMM,
+		Distance: offsetMM * mmToCm,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("space: offset obstacle faces for %q: %w", target.Key, err)
@@ -151,13 +157,13 @@ func resolveOverlapOperands(c *client.Client, reg *OffsetRegistry, keyA, keyB st
 	}
 	idxA, idxB := findBodyPair(list.Bodies, keyA, keyB)
 	if idxA < 0 {
-		return 0, wire.BrepBodyRef{}, fmt.Errorf("space: preserve body %q not found in document", keyA)
+		return 0, wire.BrepBodyRef{}, fmt.Errorf("space: preserve body %q not found in document (expected live body key)", keyA)
 	}
 	if h, ok := reg.HandleFor(keyB); ok {
 		return idxA, wire.BrepBodyRef{Handle: h}, nil
 	}
 	if idxB < 0 {
-		return 0, wire.BrepBodyRef{}, fmt.Errorf("space: obstacle body %q not found in document", keyB)
+		return 0, wire.BrepBodyRef{}, fmt.Errorf("space: obstacle body %q not found in document (expected live body key)", keyB)
 	}
 	return idxA, wire.BrepBodyRef{BodyIndex: &idxB}, nil
 }

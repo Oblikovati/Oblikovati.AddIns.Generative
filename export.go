@@ -106,10 +106,14 @@ func ObkAddInNotify(ev *C.uint8_t, n C.int) C.int {
 //export ObkAddInAutomation
 func ObkAddInAutomation(method *C.char, req *C.uint8_t, reqLen C.int, resp **C.uint8_t, respLen *C.int) C.int {
 	out, err := session.automation(C.GoString(method), C.GoBytes(unsafe.Pointer(req), reqLen))
-	if len(out) > 0 {
-		return writeCResp(out, resp, respLen, C.OBK_OK)
+	return encodeAutomationCResp(out, err, resp, respLen)
+}
+
+func encodeAutomationCResp(out []byte, err error, resp **C.uint8_t, respLen *C.int) C.int {
+	if err != nil {
+		return writeCResp([]byte(err.Error()), resp, respLen, C.OBK_ERR)
 	}
-	return writeCResp([]byte(err.Error()), resp, respLen, C.OBK_ERR)
+	return writeCResp(out, resp, respLen, C.OBK_OK)
 }
 
 func writeCResp(payload []byte, resp **C.uint8_t, respLen *C.int, code C.int) C.int {

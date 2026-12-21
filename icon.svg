@@ -6,13 +6,13 @@
     <path d="M32,32 C36,28 40,18 50,18 L50,26 C43,26 39,34 39,40 C39,45 43,48 50,48 L50,54 C38,54 35,46 32,42 Z" class="f-icon-body-side s-icon-body-stroke" fill="#677084" stroke="#181B22" stroke-width="1.6" stroke-linejoin="round"/>
   </g>
   <g id="layer-accent">
-    <circle cx="14" cy="22" r="6.8" class="f-icon-cutout" fill="#181B22"/>
-    <circle cx="50" cy="22" r="6.8" class="f-icon-cutout" fill="#181B22"/>
+    <circle cx="14" cy="22" r="6.8" class="f-icon-cutout" fill="#121317"/>
+    <circle cx="50" cy="22" r="6.8" class="f-icon-cutout" fill="#121317"/>
     <circle cx="14" cy="22" r="5.2" class="f-icon-surf-top s-icon-surf-stroke" fill="#FDE08A" stroke="#2E1D05" stroke-width="1.8"/>
     <circle cx="50" cy="22" r="5.2" class="f-icon-surf-top s-icon-surf-stroke" fill="#FDE08A" stroke="#2E1D05" stroke-width="1.8"/>
     <circle cx="14" cy="51" r="4.8" class="f-icon-surf-top s-icon-surf-stroke" fill="#FDE08A" stroke="#2E1D05" stroke-width="1.6"/>
     <circle cx="50" cy="51" r="4.8" class="f-icon-surf-top s-icon-surf-stroke" fill="#FDE08A" stroke="#2E1D05" stroke-width="1.6"/>
-    <circle cx="32" cy="18" r="5.6" class="f-icon-cutout" fill="#181B22"/>
+    <circle cx="32" cy="18" r="5.6" class="f-icon-cutout" fill="#121317"/>
     <circle cx="32" cy="18" r="4.2" class="f-accent-selection-bright s-icon-body-stroke" fill="#2DD4BF" stroke="#181B22" stroke-width="1.6"/>
   </g>
 </svg>

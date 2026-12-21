@@ -10,14 +10,14 @@ import (
 	"oblikovati.org/generative/generative/model"
 )
 
-func TestStyleForRoleThemeTokensAndTranslucentPreserve(t *testing.T) {
+func TestStyleForRoleTranslucentPreserveAndSemanticColors(t *testing.T) {
 	preserve := model.StyleForRole(model.RolePreserve)
-	if preserve.Token != types.TokenChromeAccent || preserve.Opacity >= 1.0 || preserve.Opacity <= 0 {
-		t.Fatalf("Preserve must use theme token and translucent opacity, got %+v", preserve)
+	if preserve.Token != "" || preserve.Opacity >= 1.0 || preserve.Opacity <= 0 || len(preserve.RGBA) != 4 {
+		t.Fatalf("Preserve must use translucent RGBA independent of UI chrome token, got %+v", preserve)
 	}
 	for _, r := range []model.BodyRole{model.RoleObstacle, model.RoleStartingShape, model.RoleFluidPath, model.RoleUnassigned} {
 		st := model.StyleForRole(r)
-		if st.Token == "" || len(st.RGBA) != 4 || st.Label == "" {
+		if len(st.RGBA) != 4 || st.Label == "" {
 			t.Fatalf("incomplete role style for %s: %+v", r, st)
 		}
 	}

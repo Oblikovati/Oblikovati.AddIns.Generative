@@ -176,23 +176,23 @@ func checkSingleLoadCase(lc LoadCase, preserves map[string]bool) []Diagnostic {
 func checkBCAttachments(lc LoadCase, preserves map[string]bool) []Diagnostic {
 	var diags []Diagnostic
 	for _, c := range lc.Constraints {
-		diags = appendIfNonPreserve(diags, "Constraint", c.ID, c.Name, c.BodyID, preserves)
+		diags = appendIfNonPreserve(diags, "Constraint", c.Name, c.BodyID, preserves)
 	}
 	for _, l := range lc.Loads {
 		if l.Kind != LoadGravity {
-			diags = appendIfNonPreserve(diags, "Load", l.ID, l.Name, l.BodyID, preserves)
+			diags = appendIfNonPreserve(diags, "Load", l.Name, l.BodyID, preserves)
 		}
 	}
 	return diags
 }
 
-func appendIfNonPreserve(diags []Diagnostic, kind, entityID, name, bodyID string, preserves map[string]bool) []Diagnostic {
+func appendIfNonPreserve(diags []Diagnostic, kind, name, bodyID string, preserves map[string]bool) []Diagnostic {
 	if bodyID == "" || preserves[bodyID] {
 		return diags
 	}
 	return append(diags, diagErr(
 		"BC_NOT_ON_PRESERVE",
-		entityID,
+		bodyID,
 		fmt.Sprintf("%s %q targets non-Preserve body %q.", kind, name, bodyID),
 		"Attach boundary conditions to Preserve faces.",
 	))
@@ -213,7 +213,7 @@ func checkZeroStrainEnergy(lc LoadCase) []Diagnostic {
 			return nil
 		}
 	}
-	return []Diagnostic{diagErr("ZERO_STRAIN_ENERGY", lc.ID, fmt.Sprintf("Load Case %q applies all loads on Fixed faces.", lc.Name), "Move loads off Fixed faces so load path carries strain energy.")}
+	return []Diagnostic{diagErr("ZERO_STRAIN_ENERGY", lc.Loads[0].FaceKey, fmt.Sprintf("Load Case %q applies all loads on Fixed faces.", lc.Name), "Move loads off Fixed faces so load path carries strain energy.")}
 }
 
 func checkObjective(obj Objective) []Diagnostic {

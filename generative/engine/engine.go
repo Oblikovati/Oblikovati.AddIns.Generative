@@ -19,6 +19,17 @@ import (
 
 const eventQueueDepth = 64
 
+// prepDraft holds active TaskPanel draft inputs while a floating dialog is open.
+type prepDraft struct {
+	role        model.BodyRole
+	bodyKey     string
+	faceKeys    []string
+	offsetMM    float64
+	symKind     model.SymmetryKind
+	symRef      string
+	cyclicOrder int
+}
+
 // Engine owns the active Generative Design session, study set, host client,
 // transient offset registry, and a single FIFO worker goroutine.
 type Engine struct {
@@ -29,9 +40,7 @@ type Engine struct {
 	inEnv            bool
 	inspectorVisible bool
 	monitorVisible   bool
-	pendingRole      model.BodyRole
-	pendingBodyKey   string
-	pendingOffsetMM  float64
+	draft            prepDraft
 	eventCh          chan []byte
 	doneCh           chan struct{}
 	studies          *model.StudySet
@@ -53,13 +62,13 @@ func NewEngineWithLogger(caller client.Caller, logger *slog.Logger) *Engine {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 	e := &Engine{
-		client:          client.New(caller),
-		logger:          logger,
-		pendingOffsetMM: 2.0,
-		eventCh:         make(chan []byte, eventQueueDepth),
-		doneCh:          make(chan struct{}),
-		studies:         model.NewDefaultStudySet(),
-		offsets:         space.NewOffsetRegistry(),
+		client:  client.New(caller),
+		logger:  logger,
+		draft:   prepDraft{offsetMM: 2.0, symKind: model.SymmetryPlanar, cyclicOrder: 4},
+		eventCh: make(chan []byte, eventQueueDepth),
+		doneCh:  make(chan struct{}),
+		studies: model.NewDefaultStudySet(),
+		offsets: space.NewOffsetRegistry(),
 	}
 	go e.runEventLoop()
 	return e

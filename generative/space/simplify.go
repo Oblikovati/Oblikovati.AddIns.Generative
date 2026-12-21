@@ -10,8 +10,12 @@ import (
 	"oblikovati.org/api/wire"
 )
 
-// TaskSimplifyID identifies the non-destructive Study Model Prep defeaturing TaskPanel.
-const TaskSimplifyID = "generative.task.simplify"
+const (
+	// TaskSimplifyID identifies the non-destructive Study Model Prep defeaturing TaskPanel.
+	TaskSimplifyID = "generative.task.simplify"
+	// CtrlSimplifyRefs identifies the body/face picker control in TaskSimplifyID.
+	CtrlSimplifyRefs = "refs:simplify"
+)
 
 // SimplifySpec configures non-destructive Study Model Prep defeaturing thresholds.
 type SimplifySpec struct {
@@ -47,6 +51,7 @@ func ShowSimplifyPanel(c *client.Client, spec SimplifySpec) error {
 		Title:   "Edit Model — Defeature & Simplify",
 		OKLabel: "Apply",
 		Controls: []wire.PanelControlSpec{
+			{Kind: types.PanelReferenceList, ID: CtrlSimplifyRefs, Text: "Bodies / Faces", Accepts: []string{"body", "face"}},
 			{Kind: types.PanelValueEditor, ID: "simp:fillet", Text: "Max Fillet Radius", Value: fmt.Sprintf("%.3g", spec.MaxFilletRadiusMM), Min: 0, Max: 50, Unit: "mm"},
 			{Kind: types.PanelValueEditor, ID: "simp:hole", Text: "Max Hole Diameter", Value: fmt.Sprintf("%.3g", spec.MaxHoleDiameterMM), Min: 0, Max: 100, Unit: "mm"},
 		},
@@ -75,6 +80,25 @@ func DefeatureBody(c *client.Client, bodyIndex int, removeFaceKeys []string) (in
 	if err != nil {
 		_ = c.TransientBRep().Delete(copied.Handle)
 		return 0, fmt.Errorf("space: delete %d defeatured faces: %w", len(removeFaceKeys), err)
+	}
+	return res.Handle, nil
+}
+
+// PlugHolePrimitive builds a transient bounding-block plug (coordinates in mm,
+// converted to host cm) to cap an internal pocket or bolt hole during Study Model Prep (#5).
+//
+//	handle, err := space.PlugHolePrimitive(cli, [3]float64{0, 0, 0}, [3]float64{10, 10, 5})
+func PlugHolePrimitive(c *client.Client, minMM, maxMM [3]float64) (int, error) {
+	if c == nil {
+		return 0, fmt.Errorf("space: PlugHolePrimitive got nil client (expected non-nil *client.Client)")
+	}
+	res, err := c.TransientBRep().CreatePrimitive(wire.CreatePrimitiveArgs{
+		Kind: "block",
+		Min:  []float64{minMM[0] * mmToCm, minMM[1] * mmToCm, minMM[2] * mmToCm},
+		Max:  []float64{maxMM[0] * mmToCm, maxMM[1] * mmToCm, maxMM[2] * mmToCm},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("space: create hole-plug primitive: %w", err)
 	}
 	return res.Handle, nil
 }

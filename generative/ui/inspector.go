@@ -22,6 +22,8 @@ const (
 	CtrlMinModalHz = string(model.FieldMinModalHz)
 	// CtrlMinBuckling identifies the Minimum Buckling Factor editor control.
 	CtrlMinBuckling = string(model.FieldMinBuckling)
+	// CtrlResolution identifies the Synthesis Resolution segmented control.
+	CtrlResolution = "study:resolution"
 )
 
 // RefreshStudyInspector updates the Right-dock Study Property Inspector using
@@ -68,7 +70,7 @@ func buildInspectorTabs(st *model.Study) wire.PanelControlSpec {
 		Children: []wire.PanelControlSpec{
 			{Kind: types.PanelAccordion, Title: "Objectives & Limits", Children: []wire.PanelControlSpec{buildObjectiveGrid(st)}},
 			{Kind: types.PanelAccordion, Title: "Synthesis Resolution", Children: []wire.PanelControlSpec{
-				{Kind: types.PanelSegmented, ID: "study:resolution", Text: "Resolution", Value: string(st.Resolution), Options: []string{string(model.ResolutionCoarse), string(model.ResolutionMedium), string(model.ResolutionFine)}},
+				{Kind: types.PanelSegmented, ID: CtrlResolution, Text: "Resolution", Value: string(st.Resolution), Options: []string{string(model.ResolutionCoarse), string(model.ResolutionMedium), string(model.ResolutionFine)}},
 			}},
 		},
 	}

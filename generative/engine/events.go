@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/space"
@@ -137,8 +138,9 @@ func (e *Engine) executeSpaceOrNavCommand(cmdID string) error {
 
 func (e *Engine) startRolePick(role model.BodyRole) error {
 	e.mu.Lock()
-	e.pendingRole = role
-	e.pendingBodyKey = ""
+	e.draft.role = role
+	e.draft.bodyKey = ""
+	e.draft.faceKeys = nil
 	e.mu.Unlock()
 	return space.BeginRolePick(e.client, role)
 }
@@ -149,7 +151,10 @@ func (e *Engine) onViewportPicked(raw []byte) {
 		return
 	}
 	e.mu.Lock()
-	e.pendingBodyKey = ev.BodyKey
+	e.draft.bodyKey = ev.BodyKey
+	if ev.FaceKey != "" {
+		e.draft.faceKeys = []string{ev.FaceKey}
+	}
 	e.mu.Unlock()
 }
 
@@ -159,7 +164,11 @@ func (e *Engine) onPanelReferencesChanged(raw []byte) {
 		return
 	}
 	e.mu.Lock()
-	e.pendingBodyKey = ev.Refs[0]
+	if ev.ControlId == space.CtrlSymmetryRef {
+		e.draft.symRef = ev.Refs[0]
+	} else {
+		e.draft.bodyKey = ev.Refs[0]
+	}
 	e.mu.Unlock()
 }
 
@@ -177,24 +186,100 @@ func (e *Engine) onTaskPanelClosed(raw []byte) {
 
 func (e *Engine) applyAcceptedTaskPanel(panelID string) {
 	e.mu.Lock()
-	role, key, offset := e.pendingRole, e.pendingBodyKey, e.pendingOffsetMM
+	draft := e.draft
 	st := e.studies.ActiveStudy()
 	e.mu.Unlock()
-	if panelID == space.TaskAssignRoleID && key != "" && role != "" {
-		if err := space.ApplyRoleOverlay(e.client, st, space.BodyTarget{Key: key, Name: key, Index: 0}, role); err != nil {
-			e.logger.Error("generative: apply role overlay failed", "bodyKey", key, "err", err)
-			return
-		}
-		e.persistStudies()
-		_ = e.syncWorkbench()
+	switch panelID {
+	case space.TaskAssignRoleID:
+		e.applyRoleDraft(st, draft)
+	case space.TaskObstacleOffsetID:
+		e.applyOffsetDraft(st, draft)
+	case space.TaskSimplifyID:
+		e.applySimplifyDraft(draft)
+	case space.TaskSymmetryID:
+		e.applySymmetryDraft(st, draft)
 	}
-	if panelID == space.TaskObstacleOffsetID && key != "" {
-		if _, err := space.CreateObstacleOffset(e.client, e.offsets, st, space.BodyTarget{Key: key, Name: key, Index: 0}, nil, offset); err != nil {
-			e.logger.Error("generative: apply obstacle offset failed", "bodyKey", key, "err", err)
-			return
-		}
-		e.persistStudies()
+}
+
+func (e *Engine) resolveBodyTarget(key string) (space.BodyTarget, []string, error) {
+	list, err := e.client.Body().List()
+	if err != nil {
+		return space.BodyTarget{}, nil, err
 	}
+	for i, b := range list.Bodies {
+		if b.Key == key {
+			return space.BodyTarget{Key: b.Key, Name: b.Name, Index: i}, b.FaceKeys, nil
+		}
+	}
+	return space.BodyTarget{}, nil, fmt.Errorf("generative: body key %q not found in host document", key)
+}
+
+func (e *Engine) applyRoleDraft(st *model.Study, draft prepDraft) {
+	if draft.bodyKey == "" || draft.role == "" {
+		return
+	}
+	target, _, err := e.resolveBodyTarget(draft.bodyKey)
+	if err != nil {
+		e.logger.Error("generative: resolve body for role failed", "bodyKey", draft.bodyKey, "err", err)
+		return
+	}
+	if err := space.ApplyRoleOverlay(e.client, st, target, draft.role); err != nil {
+		e.logger.Error("generative: apply role overlay failed", "bodyKey", target.Key, "err", err)
+		return
+	}
+	e.persistStudies()
+	_ = e.syncWorkbench()
+}
+
+func (e *Engine) applyOffsetDraft(st *model.Study, draft prepDraft) {
+	if draft.bodyKey == "" {
+		return
+	}
+	target, allFaces, err := e.resolveBodyTarget(draft.bodyKey)
+	if err != nil {
+		e.logger.Error("generative: resolve body for offset failed", "bodyKey", draft.bodyKey, "err", err)
+		return
+	}
+	faces := draft.faceKeys
+	if len(faces) == 0 {
+		faces = allFaces
+	}
+	if _, err := space.CreateObstacleOffset(e.client, e.offsets, st, target, faces, draft.offsetMM); err != nil {
+		e.logger.Error("generative: apply obstacle offset failed", "bodyKey", target.Key, "err", err)
+		return
+	}
+	e.persistStudies()
+}
+
+func (e *Engine) applySimplifyDraft(draft prepDraft) {
+	if draft.bodyKey == "" {
+		return
+	}
+	target, _, err := e.resolveBodyTarget(draft.bodyKey)
+	if err != nil {
+		e.logger.Error("generative: resolve body for simplify failed", "bodyKey", draft.bodyKey, "err", err)
+		return
+	}
+	if h, err := space.DefeatureBody(e.client, target.Index, draft.faceKeys); err != nil {
+		e.logger.Error("generative: defeature body failed", "bodyKey", target.Key, "err", err)
+	} else {
+		_ = e.client.TransientBRep().Delete(h)
+	}
+}
+
+func (e *Engine) applySymmetryDraft(st *model.Study, draft prepDraft) {
+	var err error
+	if draft.symKind == model.SymmetryCyclic {
+		err = space.AddCyclicSymmetry(st, "CYC_AXIS", "Cyclic Axis", types.Vector{Z: 1}, draft.cyclicOrder)
+	} else if draft.symRef != "" {
+		err = space.AddWorkPlaneSymmetry(e.client, st, draft.symRef)
+	}
+	if err != nil {
+		e.logger.Error("generative: apply symmetry failed", "kind", draft.symKind, "err", err)
+		return
+	}
+	e.persistStudies()
+	_ = e.syncWorkbench()
 }
 
 func (e *Engine) onPanelValueChanged(raw []byte) {
@@ -202,8 +287,7 @@ func (e *Engine) onPanelValueChanged(raw []byte) {
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		return
 	}
-	if ev.ControlId == "study:resolution" {
-		e.setStudyResolution(ev.Value)
+	if e.handleStringPanelControl(ev) {
 		return
 	}
 	val, err := strconv.ParseFloat(strings.TrimSpace(ev.Value), 64)
@@ -212,6 +296,24 @@ func (e *Engine) onPanelValueChanged(raw []byte) {
 		return
 	}
 	e.applyNumericPanelEdit(ev.ControlId, val)
+}
+
+func (e *Engine) handleStringPanelControl(ev wire.PanelValueChangedEvent) bool {
+	switch ev.ControlId {
+	case ui.CtrlPreCheckTable:
+		if entity := ui.ParsePreCheckRowEntity(ev.Value); entity != "" {
+			_ = ui.HighlightDiagnosticEntity(e.client, entity)
+		}
+	case ui.CtrlResolution:
+		e.setStudyResolution(ev.Value)
+	case space.CtrlSymmetryKind:
+		e.mu.Lock()
+		e.draft.symKind = model.SymmetryKind(ev.Value)
+		e.mu.Unlock()
+	default:
+		return false
+	}
+	return true
 }
 
 func (e *Engine) setStudyResolution(raw string) {
@@ -225,10 +327,7 @@ func (e *Engine) setStudyResolution(raw string) {
 }
 
 func (e *Engine) applyNumericPanelEdit(ctrlID string, val float64) {
-	if ctrlID == "offset:mm" {
-		e.mu.Lock()
-		e.pendingOffsetMM = val
-		e.mu.Unlock()
+	if e.applyDraftNumericEdit(ctrlID, val) {
 		return
 	}
 	e.mu.Lock()
@@ -241,6 +340,20 @@ func (e *Engine) applyNumericPanelEdit(ctrlID string, val float64) {
 	}
 	e.persistStudies()
 	_ = e.syncWorkbench()
+}
+
+func (e *Engine) applyDraftNumericEdit(ctrlID string, val float64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch ctrlID {
+	case space.CtrlOffsetMM:
+		e.draft.offsetMM = val
+	case space.CtrlSymmetryOrder:
+		e.draft.cyclicOrder = int(val)
+	default:
+		return false
+	}
+	return true
 }
 
 func (e *Engine) onBrowserNode(raw []byte) {
