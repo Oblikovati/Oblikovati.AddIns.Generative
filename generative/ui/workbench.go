@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package ui builds the Oblikovati Design System Tier 4 Generative Design
+// Parallel Environment, 1+1+1 dock panels, Study BrowserPane, Property
+// Inspector, and collapsible Bottom Monitor/Pre-Check viewer (Issue #3).
+package ui
+
+import (
+	"fmt"
+
+	"oblikovati.org/api/client"
+	"oblikovati.org/api/types"
+	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/meta"
+)
+
+const (
+	// EnvironmentID identifies the Generative Design Tier 4 Parallel Environment (#3).
+	EnvironmentID = meta.EnvironmentID
+	// BrowserPaneID identifies the Left-dock Study hierarchy BrowserPane.
+	BrowserPaneID = "generative.study.browser"
+	// InspectorDockID identifies the Right-dock Study Property Inspector.
+	InspectorDockID = "generative.study.inspector"
+	// MonitorDockID identifies the Bottom-dock collapsible Monitor & Pre-Check panel.
+	MonitorDockID = "generative.monitor.dock"
+
+	// Ribbon command identifiers registered under the Generative Design contextual tab.
+	CmdNewStudy       = "generative.newStudy"
+	CmdCloneStudy     = "generative.cloneStudy"
+	CmdEditModel      = "generative.editModel"
+	CmdAssignPreserve = "generative.assignPreserve"
+	CmdAssignObstacle = "generative.assignObstacle"
+	CmdObstacleOffset = "generative.obstacleOffset"
+	CmdAssignStarting = "generative.assignStarting"
+	CmdAddSymmetry    = "generative.addSymmetry"
+	CmdAddConstraint  = "generative.addConstraint"
+	CmdAddLoad        = "generative.addLoad"
+	CmdCriteria       = "generative.criteria"
+	CmdRunPreCheck    = "generative.runPreCheck"
+	CmdExplore        = "generative.explore"
+	CmdFinish         = "generative.finish"
+)
+
+type commandDef struct {
+	id, label, category, tooltip, icon string
+	style                              types.ButtonStyle
+}
+
+var generativeRibbons = []types.RibbonKey{types.PartRibbon, types.AssemblyRibbon}
+
+var ribbonCommands = []commandDef{
+	{CmdNewStudy, "New Study", "Study", "Create a new Generative Design study", glyphStudy, types.LargeIconButton},
+	{CmdCloneStudy, "Clone Study", "Study", "Duplicate the active study", glyphStudy, types.SmallIconButton},
+	{CmdEditModel, "Edit Model", "Edit Model", "Defeature and simplify study geometry", glyphEditModel, types.LargeIconButton},
+	{CmdAssignPreserve, "Preserve Geometry", "Design Space", "Tag Preserve solid bodies", glyphPreserve, types.LargeIconButton},
+	{CmdAssignObstacle, "Obstacle Geometry", "Design Space", "Tag Obstacle keep-out bodies", glyphObstacle, types.LargeIconButton},
+	{CmdObstacleOffset, "Obstacle Offset", "Design Space", "Inflate keep-out clearance on Obstacles", glyphObstacle, types.SmallIconButton},
+	{CmdAssignStarting, "Starting Shape", "Design Space", "Tag optional initial seed body", glyphStarting, types.SmallIconButton},
+	{CmdAddSymmetry, "Symmetry", "Design Space", "Configure planar or cyclic symmetry", glyphSymmetry, types.SmallIconButton},
+	{CmdAddConstraint, "Structural Constraints", "Conditions", "Apply Fixed, Pin, Frictionless, or Remote constraints", glyphConditions, types.LargeIconButton},
+	{CmdAddLoad, "Structural Loads", "Conditions", "Apply Force, Pressure, Moment, Bearing, or Gravity loads", glyphConditions, types.LargeIconButton},
+	{CmdCriteria, "Criteria", "Criteria", "Edit objectives, limits, and materials", glyphCriteria, types.LargeIconButton},
+	{CmdRunPreCheck, "Pre-Check", "Generate", "Validate study readiness", glyphPreCheck, types.LargeIconButton},
+	{CmdExplore, "Explore", "Explore", "Inspect generated outcomes", glyphExplore, types.LargeIconButton},
+	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", glyphFinish, types.LargeIconButton},
+}
+
+// RegisterWorkbench registers the Generative Design Tier 4 Parallel Environment
+// (with 1+1+1 WorkspaceLayoutSpec) and all contextual ribbon commands.
+//
+//	err := ui.RegisterWorkbench(cli)
+func RegisterWorkbench(c *client.Client) error {
+	if c == nil {
+		return fmt.Errorf("ui: RegisterWorkbench got nil client (expected non-nil *client.Client)")
+	}
+	if _, err := c.UI().RegisterParallelEnvironment(buildEnvironmentSpec()); err != nil {
+		return fmt.Errorf("ui: register parallel environment: %w", err)
+	}
+	return registerRibbonCommands(c)
+}
+
+func buildEnvironmentSpec() wire.EnvironmentSpec {
+	return wire.EnvironmentSpec{
+		ID:          EnvironmentID,
+		DisplayName: "Generative Design",
+		ExitLabel:   "Finish Generative",
+		IconSVG:     glyphWorkbench,
+		Ribbons:     generativeRibbons,
+		Layout: &wire.WorkspaceLayoutSpec{
+			EnvironmentID:     EnvironmentID,
+			LeftBrowserPaneID: BrowserPaneID,
+			RightWindowIDs:    []string{InspectorDockID},
+			RightActiveID:     InspectorDockID,
+			BottomWindowIDs:   []string{MonitorDockID},
+			BottomActiveID:    MonitorDockID,
+		},
+	}
+}
+
+func registerRibbonCommands(c *client.Client) error {
+	for _, cmd := range ribbonCommands {
+		args := wire.CreateCommandArgs{
+			ID:            cmd.id,
+			DisplayName:   cmd.label,
+			Tab:           "Generative Design",
+			Category:      cmd.category,
+			Tooltip:       cmd.tooltip,
+			Placement:     types.PlacementRibbon,
+			Ribbons:       generativeRibbons,
+			ButtonStyle:   cmd.style,
+			IconSVG:       cmd.icon,
+			IconSmallSVG:  glyphSmall,
+			EnvironmentID: EnvironmentID,
+		}
+		if _, err := c.Commands().Create(args); err != nil {
+			return fmt.Errorf("ui: create command %q: %w", cmd.id, err)
+		}
+	}
+	return nil
+}

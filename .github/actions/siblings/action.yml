@@ -1,0 +1,55 @@
+name: Resolve siblings
+description: Check out oblikovati.org/api (pinned release) and wire the Go module replace + C ABI header.
+
+inputs:
+  api-ref:
+    description: API git ref to check out. Default empty = the version pinned in go.mod.
+    required: false
+    default: ""
+
+outputs:
+  api-version:
+    description: The resolved api ref that was checked out.
+    value: ${{ steps.resolve.outputs.ref }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        API_REF: ${{ inputs.api-ref }}
+      run: |
+        set -euo pipefail
+        ref="$API_REF"
+        if [ -z "$ref" ]; then
+          ref=$(go mod edit -json | jq -r '.Require[]|select(.Path=="oblikovati.org/api").Version')
+        fi
+        if [ -z "$ref" ] || [ "$ref" = "null" ]; then
+          echo "siblings: could not resolve oblikovati.org/api ref from go.mod" >&2
+          exit 1
+        fi
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+        echo "oblikovati.org/api ref: $ref"
+
+    - uses: actions/checkout@v5
+      with:
+        repository: Oblikovati/Oblikovati.API
+        ref: ${{ steps.resolve.outputs.ref }}
+        path: _api
+
+    - shell: bash
+      run: |
+        set -euo pipefail
+        api_module_dir="$GITHUB_WORKSPACE/_api"
+        if [ -f "$api_module_dir/go/go.mod" ]; then
+          api_module_dir="$api_module_dir/go"
+        fi
+        if [ ! -f "$api_module_dir/go.mod" ]; then
+          echo "siblings: expected Go module at $api_module_dir or $api_module_dir/go" >&2
+          exit 1
+        fi
+        go mod edit -replace oblikovati.org/api="$api_module_dir"
+        api_dir=$(go list -m -f '{{.Dir}}' oblikovati.org/api)
+        mkdir -p include
+        cp "$api_dir/include/oblikovati_addin.h" include/

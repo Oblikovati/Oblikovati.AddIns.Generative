@@ -1,0 +1,65 @@
+name: Provision Vulkan
+description: Install the Vulkan headers and loader needed at link time for cgo builds.
+
+inputs:
+  vulkan-sdk-tag:
+    description: KhronosGroup vulkan-sdk-* tag supplying Windows headers and loader .def.
+    required: false
+    default: vulkan-sdk-1.4.357.0
+  software-icd:
+    description: Linux only. Install Mesa lavapipe and export VK_ICD_FILENAMES.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libvulkan-dev
+        echo "vulkan.pc: $(pkg-config --modversion vulkan)"
+
+    - if: runner.os == 'Linux' && inputs.software-icd == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+        icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+        if [ -z "$icd" ]; then
+          echo "vulkan: no lvp_icd*.json found under /usr/share/vulkan/icd.d" >&2
+          exit 1
+        fi
+        echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        brew install vulkan-loader
+        export PKG_CONFIG_PATH="$(brew --prefix vulkan-loader)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+        echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+        echo "vulkan.pc: $(pkg-config --modversion vulkan)"
+
+    - if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tag='${{ inputs.vulkan-sdk-tag }}'
+        root="$(cygpath -u "$RUNNER_TEMP")/vulkan"
+        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" https://github.com/KhronosGroup/Vulkan-Headers.git "$root/headers"
+        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" https://github.com/KhronosGroup/Vulkan-Loader.git "$root/loader"
+        gccdir="$(dirname "$(command -v gcc || echo /nonexistent/gcc)")"
+        dlltool="$(command -v dlltool || command -v "$gccdir/dlltool" || true)"
+        if [ -z "$dlltool" ]; then
+          echo "vulkan: no dlltool found on PATH or next to gcc" >&2
+          exit 1
+        fi
+        mkdir -p "$root/lib"
+        "$dlltool" -d "$root/loader/loader/vulkan-1.def" -l "$root/lib/libvulkan-1.dll.a"
+        incdir="$(cygpath -m "$root/headers/include")"
+        libdir="$(cygpath -m "$root/lib")"
+        echo "CGO_CFLAGS=-O2 -g -I$incdir" >> "$GITHUB_ENV"
+        echo "CGO_LDFLAGS=-O2 -g -L$libdir" >> "$GITHUB_ENV"
