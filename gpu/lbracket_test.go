@@ -34,7 +34,7 @@ func buildLBracket(t *testing.T) (*voxel.BrickGrid, []*bc.AssembledLoadCase) {
 	alc, err := bc.AssembleLoadCase(grid, map[string]*voxel.WeldedMesh{"P_TOP": top, "P_TIP": tip}, model.LoadCase{
 		ID:          "BRACKET",
 		Constraints: []model.StructuralConstraint{{ID: "C", Kind: model.ConstraintFixed, BodyID: "P_TOP", FaceKey: "F_ZMAX"}},
-		Loads:       []model.StructuralLoad{{ID: "F", Kind: model.LoadForce, BodyID: "P_TIP", FaceKey: "F_XMAX", Magnitude: 20, Direction: types.Vector{Z: -1}}},
+		Loads:       []model.StructuralLoad{{ID: "F", Kind: model.LoadForce, BodyID: "P_TIP", FaceKey: "F_XMAX", Magnitude: 50, Direction: types.Vector{Z: -1}}},
 	}, 2700, nil)
 	if err != nil {
 		t.Fatalf("AssembleLoadCase: %v", err)
@@ -45,47 +45,46 @@ func buildLBracket(t *testing.T) (*voxel.BrickGrid, []*bc.AssembledLoadCase) {
 func lBracketConfig() opt.OptimizeConfig {
 	mat := model.MaterialCandidate{ID: "AL", YoungsMPa: 68900, Poisson: 0.33, DensityKgM3: 2700, YieldMPa: bracketYield}
 	cfg := opt.DefaultOptimizeConfig(mat, model.Objective{Goal: model.GoalMinimizeMass, SafetyFactor: 2})
-	cfg.InitVolFrac, cfg.FilterRadiusMM, cfg.MaxSteps, cfg.BetaMax, cfg.BetaPeriod = 1, 1.25, 200, 4, 60
+	cfg.InitVolFrac, cfg.FilterRadiusMM, cfg.MaxSteps, cfg.BetaMax, cfg.BetaPeriod = 1, 1.25, 240, 8, 60
 	cfg.StressPNorm, cfg.MMA.MoveLimit, cfg.Solve.MGLevels, cfg.Solve.Tol = 12, 0.05, 3, 1e-5
 	return cfg
 }
 
-// cornerReport describes the material and the stress at the re-entrant corner.
-type cornerReport struct{ volFrac, peakMPa, cornerPeakMPa, cornerRho float64 }
+// cornerReport describes the stress and the contour at the re-entrant corner. retreatMM is
+// the depth of the void below the horizontal edge at 4 mm from the corner: zero for a
+// contour that follows the sharp corner.
+type cornerReport struct{ volFrac, peakMPa, cornerPeakMPa, retreatMM float64 }
 
 func inspectCorner(grid *voxel.BrickGrid, res *opt.OptimizeResult) cornerReport {
+	const probeMM = 4.0
 	var rep cornerReport
-	corners := 0.0
+	highest := 0.0
 	grid.ForEachSolidVoxel(func(e, vx, vy, vz int, _ voxel.VoxelFlag) {
 		p, s, r := grid.VoxelCenterMM(vx, vy, vz), res.ElemStressMPa[0][e], res.PhysicalRho[e]
 		rep.volFrac += r / float64(len(res.PhysicalRho))
 		rep.peakMPa = max(rep.peakMPa, s)
-		dist := math.Hypot(p[0]-bracketArmMM, p[2]-bracketArmMM)
-		if dist < 1.5 {
+		if math.Hypot(p[0]-bracketArmMM, p[2]-bracketArmMM) < 1.5 {
 			rep.cornerPeakMPa = max(rep.cornerPeakMPa, s)
 		}
-		if p[0] > 14 && p[0] < 16 && p[2] > 14 && p[2] < 16 {
-			rep.cornerRho += r
-			corners++
+		if math.Abs(p[0]-bracketArmMM-probeMM) < 0.5*grid.PitchMM+1e-9 && r > 0.5 {
+			highest = max(highest, p[2]+0.5*grid.PitchMM)
 		}
 	})
-	rep.cornerRho /= corners
+	rep.retreatMM = bracketArmMM - highest
 	return rep
 }
 
-// TestStressLimitRemovesReEntrantCornerConcentration is the acceptance benchmark of #11:
-// at equal mass, the stress limit removes the concentration and thins the sharp corner,
-// while the stiffness-only design exceeds the limit there. How far the inner contour
-// retreats depends on the filter radius and the p-norm exponent, so no fillet radius is
-// asserted.
-func TestStressLimitRemovesReEntrantCornerConcentration(t *testing.T) {
+// TestStressLimitRoundsTheReEntrantCorner is the acceptance benchmark of #11: at equal
+// mass, the stiffness-only design follows the sharp corner and exceeds the allowable
+// stress there, while the stress limit makes the contour retreat obliquely from the corner.
+func TestStressLimitRoundsTheReEntrantCorner(t *testing.T) {
 	dev, err := gpu.NewDevice(false)
 	if err != nil {
 		t.Fatalf("NewDevice: %v", err)
 	}
 	defer func() { _ = dev.Close() }()
 	if !dev.IsHardwareGPU() {
-		t.Skipf("%s is a software device; 400 optimization steps run only on hardware (make test-gpu)", dev.Info().Name)
+		t.Skipf("%s is a software device; 480 optimization steps run only on hardware (make test-gpu)", dev.Info().Name)
 	}
 	grid, cases := buildLBracket(t)
 	cfg := lBracketConfig()
@@ -104,10 +103,10 @@ func TestStressLimitRemovesReEntrantCornerConcentration(t *testing.T) {
 	if allow := bracketYield / 2; !limited.LimitsMet || got.peakMPa > 1.05*allow {
 		t.Fatalf("peak stress %.1f MPa, limits met=%v (expected <= %.1f MPa)", got.peakMPa, limited.LimitsMet, 1.05*allow)
 	}
-	if ref.cornerPeakMPa < ref.peakMPa {
-		t.Fatalf("stiffness-only peak %.1f MPa is not at the corner (%.1f MPa); the benchmark lost its concentration", ref.peakMPa, ref.cornerPeakMPa)
+	if ref.cornerPeakMPa < 1.25*got.cornerPeakMPa {
+		t.Fatalf("corner stress: stiffness only %.1f MPa, stress limit %.1f MPa (expected at least 25%% more without the limit)", ref.cornerPeakMPa, got.cornerPeakMPa)
 	}
-	if got.cornerPeakMPa > 0.95*ref.cornerPeakMPa || got.cornerRho > 0.9*ref.cornerRho {
-		t.Fatalf("corner: stress %.1f vs %.1f MPa, density %.3f vs %.3f (expected at least 5%% and 10%% lower)", got.cornerPeakMPa, ref.cornerPeakMPa, got.cornerRho, ref.cornerRho)
+	if got.retreatMM < 1 || ref.retreatMM > grid.PitchMM {
+		t.Fatalf("contour retreat at the corner: stress limit %.1f mm, stiffness only %.1f mm (expected >= 1 mm and <= one cell)", got.retreatMM, ref.retreatMM)
 	}
 }

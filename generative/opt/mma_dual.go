@@ -17,7 +17,11 @@ func solveMMADualSubproblem(sub mmaSubproblem, cfg MMAConfig) ([]float64, []floa
 		if projectedGradNorm(mu, grad) <= cfg.DualTol {
 			break
 		}
-		mu = backtrackDualStep(sub, cfg, mu, computeProjectedNewtonStep(mu, grad, hess), wVal, grad, xOut)
+		next, ascended := backtrackDualStep(sub, cfg, mu, computeProjectedNewtonStep(mu, grad, hess), wVal, grad, xOut)
+		if !ascended {
+			break // rounding hides any further ascent; more iterations repeat this step
+		}
+		mu = next
 	}
 	evalPrimalFromDual(sub, mu, xOut)
 	return xOut, mu
@@ -146,7 +150,24 @@ func computeProjectedNewtonStep(mu, grad, negH []float64) []float64 {
 		dot += dir[i] * grad[i]
 	}
 	if dot <= 1e-20 {
-		return fallbackProjectedGradient(grad, locked)
+		dir = fallbackProjectedGradient(grad, locked)
+	}
+	return limitDualStep(mu, dir)
+}
+
+// limitDualStep bounds the step by the size of the multipliers. When every variable is at
+// a move limit the Hessian vanishes and the Newton step is so long that backtracking
+// cannot recover it (#11).
+func limitDualStep(mu, dir []float64) []float64 {
+	radius, longest := 1.0, 0.0
+	for i := range mu {
+		radius = max(radius, mu[i])
+		longest = max(longest, math.Abs(dir[i]))
+	}
+	if scale := 10 * radius / max(longest, 1e-300); scale < 1 {
+		for i := range dir {
+			dir[i] *= scale
+		}
 	}
 	return dir
 }
@@ -188,11 +209,16 @@ func fallbackProjectedGradient(grad []float64, locked []bool) []float64 {
 	return dir
 }
 
-func backtrackDualStep(sub mmaSubproblem, cfg MMAConfig, mu, dir []float64, w0 float64, grad, xScratch []float64) []float64 {
+// dualRounding is the relative size below which a change of the dual value is noise.
+const dualRounding = 1e-12
+
+// backtrackDualStep returns the first step that improves the dual, or false when no step
+// length does.
+func backtrackDualStep(sub mmaSubproblem, cfg MMAConfig, mu, dir []float64, w0 float64, grad, xScratch []float64) ([]float64, bool) {
 	cand := make([]float64, len(mu))
 	gTmp := make([]float64, len(mu))
 	hTmp := make([]float64, len(mu)*len(mu))
-	step := 1.0
+	step, norm0 := 1.0, projectedGradNorm(mu, grad)
 	for range 28 {
 		var slope float64
 		for i := range mu {
@@ -200,12 +226,22 @@ func backtrackDualStep(sub mmaSubproblem, cfg MMAConfig, mu, dir []float64, w0 f
 			slope += grad[i] * (cand[i] - mu[i])
 		}
 		wCand := evalDualValueGradHess(sub, cfg, cand, xScratch, gTmp, hTmp)
-		if wCand >= w0+1e-4*max(slope, 0) {
-			return cand
+		if dualStepImproves(w0, wCand, slope, norm0, projectedGradNorm(cand, gTmp)) {
+			return cand, true
 		}
 		step *= 0.5
 	}
-	return cand
+	return mu, false
+}
+
+// dualStepImproves is the Armijo test. When the expected ascent is below the rounding
+// error of the dual value, that test is random, so the gradient norm decides instead.
+func dualStepImproves(w0, w1, slope, norm0, norm1 float64) bool {
+	noise := dualRounding * max(math.Abs(w0), 1)
+	if math.Abs(slope) <= 100*noise && math.Abs(w1-w0) <= 100*noise {
+		return norm1 < 0.9*norm0
+	}
+	return w1 > w0 && w1 >= w0+1e-4*max(slope, 0)
 }
 
 func solveDenseLinearSystem(a []float64, b []float64, n int) []float64 {

@@ -116,6 +116,8 @@ func DefaultOptimizeConfig(mat model.MaterialCandidate, obj model.Objective) Opt
 	if sf <= 0 {
 		sf = 2.0
 	}
+	solve := cpu.DefaultSolveConfig()
+	solve.MGLevels = voxel.MultigridLevels // the coarsest grid is then small enough for a direct solve
 	return OptimizeConfig{
 		Goal: goal, YoungsMPa: mat.YoungsMPa, Poisson: mat.Poisson, Orthotropic: mat.Orthotropic,
 		DensityKgM3: mat.DensityKgM3, YieldMPa: mat.YieldMPa, SafetyFactor: sf,
@@ -123,7 +125,7 @@ func DefaultOptimizeConfig(mat model.MaterialCandidate, obj model.Objective) Opt
 		StressPNorm: 8.0, DispPNorm: 8.0, ComplianceQNorm: 6.0, InitVolFrac: 0.65,
 		EminRatio: 1e-6, Penalty: 3.0, FilterRadiusMM: 3.0, MaxSteps: 35,
 		BetaStart: 1.0, BetaMax: 8.0, BetaPeriod: 10, Eta: 0.50,
-		MMA: DefaultMMAConfig(), Solve: cpu.DefaultSolveConfig(),
+		MMA: DefaultMMAConfig(), Solve: solve,
 	}
 }
 
