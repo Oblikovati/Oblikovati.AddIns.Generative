@@ -15,8 +15,9 @@ const (
 	BrickEdge = 8
 	// BrickVoxels is the voxel count (512) inside one 8x8x8 sparse brick.
 	BrickVoxels = BrickEdge * BrickEdge * BrickEdge
-	// MultigridLevels is the 4-level hierarchy depth (h -> 2h -> 4h -> 8h).
-	MultigridLevels = 4
+	// MultigridLevels is the largest hierarchy depth (h -> 2h -> 4h -> 8h -> 16h). A solver
+	// uses the last level only when 8h is still too large for a direct solve (#16).
+	MultigridLevels = 5
 )
 
 // VoxelFlag classifies every voxel center in the design space (#7).
@@ -150,7 +151,7 @@ func padAndSizeBrickBounds(lo, hi [3]float64, pad, pitchMM float64) ([3]float64,
 
 // BuildBrickGridCPU discretizes DomainInput on the CPU using BVH 3-axis ray-parity
 // voting + exact narrow-band SDF, prunes pure-Obstacle/Void bricks so they allocate
-// zero active DOFs, enforces symmetry reflections, and builds the 4-level MG hierarchy (#7).
+// zero active DOFs, enforces symmetry reflections, and builds the MG hierarchy (#7).
 //
 //	grid, err := voxel.BuildBrickGridCPU(input)
 func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
@@ -171,7 +172,7 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 
 // AssembleSparseGrid constructs the sparse page table, active bricks, 1-brick
 // neighbor halo links, symmetry-reflected masks, active hex8 DOF numbering, and
-// 4-level multigrid restriction hierarchy from pre-classified bricks (#7).
+// the multigrid restriction hierarchy from pre-classified bricks (#7).
 //
 //	grid := voxel.AssembleSparseGrid(origin, 2.0, dims, bricks, planes)
 func AssembleSparseGrid(origin [3]float64, pitchMM float64, brickDims [3]int, classified []ClassifiedBrick, sym []model.SymmetryPlane) *BrickGrid {

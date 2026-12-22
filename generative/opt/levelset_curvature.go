@@ -86,13 +86,21 @@ func (s *SurfaceCurvature) weight(phi []float64, i int) float64 {
 //
 //	excess := curv.Excess(phi)
 func (s *SurfaceCurvature) Excess(phi []float64) []float64 {
-	kappa := make([]float64, len(phi))
-	for i := range phi {
-		if s.weight(phi, i) > 0 {
-			kappa[i] = meanCurvature(s.lat, phi, i)
-		}
-	}
+	kappa := s.nearSurface(phi, func(i int) float64 { return meanCurvature(s.lat, phi, i) })
 	return s.subtractMean(phi, kappa)
+}
+
+// nearSurface evaluates value for the cells that represent the surface, in parallel.
+func (s *SurfaceCurvature) nearSurface(phi []float64, value func(i int) float64) []float64 {
+	out := make([]float64, len(phi))
+	voxel.ForEachChunk(len(phi), func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			if s.weight(phi, i) > 0 {
+				out[i] = value(i)
+			}
+		}
+	})
+	return out
 }
 
 func (s *SurfaceCurvature) subtractMean(phi, kappa []float64) []float64 {
@@ -119,12 +127,7 @@ func (s *SurfaceCurvature) subtractMean(phi, kappa []float64) []float64 {
 //
 //	r := curv.Roughness(phi)
 func (s *SurfaceCurvature) Roughness(phi []float64) float64 {
-	kappa := make([]float64, len(phi))
-	for i := range phi {
-		if s.weight(phi, i) > 0 {
-			kappa[i] = s.surfaceCurvature(phi, i)
-		}
-	}
+	kappa := s.nearSurface(phi, func(i int) float64 { return s.surfaceCurvature(phi, i) })
 	var sum, total float64
 	for i, x := range s.subtractMean(phi, kappa) {
 		if s.measured[i] {
@@ -168,9 +171,12 @@ func (s *SurfaceCurvature) interpolateCurvature(phi []float64, base [3]int, frac
 func boxAverage(lat *voxel.DenseLattice, src []float64) []float64 {
 	for d := range 3 {
 		dst := make([]float64, len(src))
-		for i := range src {
-			dst[i] = (src[lat.Neighbor(i, d, -1)] + src[i] + src[lat.Neighbor(i, d, 1)]) / 3
-		}
+		from := src
+		voxel.ForEachChunk(len(from), func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				dst[i] = (from[lat.Neighbor(i, d, -1)] + from[i] + from[lat.Neighbor(i, d, 1)]) / 3
+			}
+		})
 		src = dst
 	}
 	return src

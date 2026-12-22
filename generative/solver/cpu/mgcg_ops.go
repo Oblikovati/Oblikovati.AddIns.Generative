@@ -3,10 +3,8 @@
 package cpu
 
 import (
-	"runtime"
-	"sync"
-
 	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/voxel"
 )
 
 func (op *LevelOperator) applyProjectionsInPlace(v []float64) {
@@ -54,7 +52,7 @@ func (op *LevelOperator) scatterElementStiffness(px, dst []float64) {
 // order, so the result is bit-identical for any number of processors.
 func (op *LevelOperator) elementForces(px []float64) [][24]float64 {
 	forces := make([][24]float64, len(op.Level.ElemNodes))
-	forEachChunk(len(forces), func(lo, hi int) {
+	voxel.ForEachChunk(len(forces), func(lo, hi int) {
 		var ue [24]float64
 		for eIdx := lo; eIdx < hi; eIdx++ {
 			if op.ModuliMPa[eIdx] <= 0 {
@@ -68,22 +66,6 @@ func (op *LevelOperator) elementForces(px []float64) [][24]float64 {
 		}
 	})
 	return forces
-}
-
-// minParallelChunk is the smallest element range that repays starting a goroutine.
-const minParallelChunk = 256
-
-func forEachChunk(n int, work func(lo, hi int)) {
-	workers := min(runtime.GOMAXPROCS(0), n/minParallelChunk)
-	if workers < 2 {
-		work(0, n)
-		return
-	}
-	var wg sync.WaitGroup
-	for w := range workers {
-		wg.Go(func() { work(w*n/workers, (w+1)*n/workers) })
-	}
-	wg.Wait()
 }
 
 func mulK0(k0 *Stiffness24, ue, out *[24]float64, scale float64) {
@@ -110,10 +92,11 @@ func computeProjectedInvDiag(op *LevelOperator) []float64 {
 	if len(projs) != len(raw) {
 		projs = op.Projectors
 	}
-	for nid, block := range raw {
-		blk := project3x3Block(projs[nid], block)
-		setNodeInvDiag(inv[3*nid:3*nid+3], blk)
-	}
+	voxel.ForEachChunk(len(raw), func(lo, hi int) {
+		for nid := lo; nid < hi; nid++ {
+			setNodeInvDiag(inv[3*nid:3*nid+3], project3x3Block(projs[nid], raw[nid]))
+		}
+	})
 	return inv
 }
 

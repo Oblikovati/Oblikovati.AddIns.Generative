@@ -2,7 +2,11 @@
 
 package opt
 
-import "math"
+import (
+	"math"
+
+	"oblikovati.org/generative/generative/voxel"
+)
 
 func solveMMADualSubproblem(sub mmaSubproblem, cfg MMAConfig) ([]float64, []float64) {
 	xOut := make([]float64, sub.nVar)
@@ -36,8 +40,12 @@ func initDualMultipliers(nCon int) []float64 {
 }
 
 func evalPrimalFromDual(sub mmaSubproblem, mu, xOut []float64) {
+	voxel.ForEachChunk(sub.nVar, func(lo, hi int) { evalPrimalRange(sub, mu, xOut, lo, hi) })
+}
+
+func evalPrimalRange(sub mmaSubproblem, mu, xOut []float64, lo, hi int) {
 	n, m := sub.nVar, sub.nCon
-	for j := range n {
+	for j := lo; j < hi; j++ {
 		if sub.beta[j]-sub.alpha[j] <= 1e-12 {
 			xOut[j] = sub.alpha[j]
 			continue

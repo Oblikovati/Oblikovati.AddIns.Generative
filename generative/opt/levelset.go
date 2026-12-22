@@ -213,9 +213,12 @@ func (r *levelSetRun) stressCap() float64 { return r.allowableStress() / (1 - li
 // on a cell face gives exactly 0 or 1.
 func (r *levelSetRun) elementFractions(phi []float64) []float64 {
 	out := make([]float64, len(r.lat.CellOf))
-	for e, c := range r.lat.CellOf {
-		out[e] = solidFraction(phi[c], cellReach(r.lat, phi, int(c)))
-	}
+	voxel.ForEachChunk(len(out), func(lo, hi int) {
+		for e := lo; e < hi; e++ {
+			c := int(r.lat.CellOf[e])
+			out[e] = solidFraction(phi[c], cellReach(r.lat, phi, c))
+		}
+	})
 	return out
 }
 
