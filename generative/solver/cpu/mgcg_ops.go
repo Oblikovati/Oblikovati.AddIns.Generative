@@ -2,7 +2,12 @@
 
 package cpu
 
-import "oblikovati.org/generative/generative/bc"
+import (
+	"runtime"
+	"sync"
+
+	"oblikovati.org/generative/generative/bc"
+)
 
 func (op *LevelOperator) applyProjectionsInPlace(v []float64) {
 	for nid, p := range op.Projectors {
@@ -35,22 +40,50 @@ func (op *LevelOperator) matVec(src, dst []float64) {
 }
 
 func (op *LevelOperator) scatterElementStiffness(px, dst []float64) {
-	var ue, ke [24]float64
+	forces := op.elementForces(px)
 	for eIdx, corners := range op.Level.ElemNodes {
-		eMod := op.ModuliMPa[eIdx]
-		if eMod <= 0 {
-			continue
-		}
-		for c, nid := range corners {
-			b := 3 * int(nid)
-			ue[3*c], ue[3*c+1], ue[3*c+2] = px[b], px[b+1], px[b+2]
-		}
-		mulK0(&op.K0, &ue, &ke, eMod)
+		ke := &forces[eIdx]
 		for c, nid := range corners {
 			b := 3 * int(nid)
 			dst[b], dst[b+1], dst[b+2] = dst[b]+ke[3*c], dst[b+1]+ke[3*c+1], dst[b+2]+ke[3*c+2]
 		}
 	}
+}
+
+// elementForces evaluates every K_e u_e in parallel. The caller sums them in element
+// order, so the result is bit-identical for any number of processors.
+func (op *LevelOperator) elementForces(px []float64) [][24]float64 {
+	forces := make([][24]float64, len(op.Level.ElemNodes))
+	forEachChunk(len(forces), func(lo, hi int) {
+		var ue [24]float64
+		for eIdx := lo; eIdx < hi; eIdx++ {
+			if op.ModuliMPa[eIdx] <= 0 {
+				continue
+			}
+			for c, nid := range op.Level.ElemNodes[eIdx] {
+				b := 3 * int(nid)
+				ue[3*c], ue[3*c+1], ue[3*c+2] = px[b], px[b+1], px[b+2]
+			}
+			mulK0(&op.K0, &ue, &forces[eIdx], op.ModuliMPa[eIdx])
+		}
+	})
+	return forces
+}
+
+// minParallelChunk is the smallest element range that repays starting a goroutine.
+const minParallelChunk = 256
+
+func forEachChunk(n int, work func(lo, hi int)) {
+	workers := min(runtime.GOMAXPROCS(0), n/minParallelChunk)
+	if workers < 2 {
+		work(0, n)
+		return
+	}
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() { work(w*n/workers, (w+1)*n/workers) })
+	}
+	wg.Wait()
 }
 
 func mulK0(k0 *Stiffness24, ue, out *[24]float64, scale float64) {

@@ -22,6 +22,14 @@ workbench add-in for Oblikovati (`module oblikovati.org/generative`, `Go 1.27`).
   - `generative/solver/cpu`: Deterministic `float64` matrix-free `H8` finite-element
     elasticity solver (with 4-level MGCG + banded Cholesky coarse solver) and
     modified-SIMP + 3D conic density filter + $\beta$-Heaviside + OC oracle.
+  - `generative/opt`: Method of Moving Asymptotes with safety-factor, displacement,
+    modal, buckling, and wall-thickness limits, plus the Stage-B level-set refinement
+    that replaces the voxel staircase by a smooth signed-distance boundary.
+  - `generative/solver`: LOBPCG modal and linear-buckling analysis with adjoint
+    gradients, and runtime selection of the Vulkan or CPU backend.
+  - `generative/mfg`: Differentiable manufacturing filters (minimum thickness,
+    additive overhang, 2.5/3/5-axis milling, 2-axis cutting, die casting) with exact
+    adjoints, and independent audits for supports, tool access, and die lock.
   - `generative/preview`: One-click $<1.5\text{ s}$ 15-step $64^3$ Live 3D Previewer
     streaming crack-free Marching-Cubes meshes to `ClientGraphics.AddMesh`.
 - **Vulkan 1.3 Compute Backend (`gpu/`, `CGO_ENABLED=1`):** Isolated plain-C
@@ -29,8 +37,14 @@ workbench add-in for Oblikovati (`module oblikovati.org/generative`, `Go 1.27`).
   with device-local SSBO pool, time-sliced `VkMemoryBarrier2` dispatches, and
   embedded SPIR-V shaders (`voxelize_bvh.comp`, `matvec_h8.comp`, `mg_restrict.comp`,
   `mg_prolong.comp`, `mg_smooth_chebyshev.comp`, `cg_axpy_dot.comp`,
-  `sensitivity_simp.comp`, `filter_3d.comp`, `heaviside.comp`) validated on local GPUs
+  `sensitivity_simp.comp`, `filter_3d.comp`, `heaviside.comp`, `stress_pnorm.comp`,
+  `stress_adjoint.comp`, `mass_geo_matvec.comp`, `eikonal_sweep.comp`,
+  `levelset_hj.comp`, `mfg_additive.comp`, `mfg_milling.comp`, `mfg_cutting2d.comp`,
+  `mfg_casting.comp`) validated on local GPUs
   (`make test-gpu`) and Mesa `lavapipe` (`make ci-gpu`).
+
+The study engine does not start the `opt` and `mfg` pipeline yet; the multi-outcome
+scheduler (#16) connects it to the workbench.
 
 ## Build and Verification
 

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* eikonal_sweep.comp (M3-F13 #13): signed distance (cell units) from an implicit field.
+ * mode 0 seeds the cells next to the interface, mode 1 is one Jacobi relaxation of the
+ * Godunov upwind scheme, mode 2 restores the sign and applies the Preserve, Obstacle, and
+ * exterior bounds. The Jacobi iteration has the same fixed point as the CPU sweeps. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ImplicitBuf { float implicitF[]; };
+layout(std430, set = 0, binding = 1) readonly buffer DistInBuf   { float distIn[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer DistOutBuf { float distOut[]; };
+layout(std430, set = 0, binding = 3) buffer FrozenBuf            { uint frozen[]; };
+layout(std430, set = 0, binding = 4) readonly buffer CellBuf     { uint cells[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 dims;
+    uint mode;
+} pc;
+
+ivec3 cellCoord(int i) { return ivec3(i % pc.dims.x, (i / pc.dims.x) % pc.dims.y, i / (pc.dims.x * pc.dims.y)); }
+int cellIndex(ivec3 c) {
+    ivec3 p = clamp(c, ivec3(0), pc.dims - 1);
+    return (p.z * pc.dims.y + p.y) * pc.dims.x + p.x;
+}
+
+/* Cell classes match packLevelSetCells in levelset_vulkan.go. */
+float clampToClass(float phi, uint cls) {
+    if (cls == 1u) return clamp(phi, -4.0, -1.0);
+    if (cls == 2u) return clamp(phi, 1.0, 4.0);
+    if (cls == 3u) return clamp(phi, 0.5, 4.0);
+    return clamp(phi, -4.0, 4.0);
+}
+
+const float BAND = 4.0;
+
+void seed(int i, ivec3 c) {
+    float s = implicitF[i];
+    bool crossing = false;
+    float normSq = 0.0;
+    for (int d = 0; d < 3; d++) {
+        ivec3 e = ivec3(0);
+        e[d] = 1;
+        float lo = implicitF[cellIndex(c - e)], hi = implicitF[cellIndex(c + e)];
+        float g = 0.5 * abs(hi - lo);
+        if ((lo < 0.0) != (s < 0.0)) { crossing = true; g = max(g, abs(lo - s)); }
+        if ((hi < 0.0) != (s < 0.0)) { crossing = true; g = max(g, abs(hi - s)); }
+        normSq += g * g;
+    }
+    frozen[i] = crossing ? 1u : 0u;
+    distOut[i] = crossing ? min(abs(s) / sqrt(normSq), 1.0) : BAND;
+}
+
+float godunov(vec3 a) {
+    if (a.x > a.y) a.xy = a.yx;
+    if (a.y > a.z) a.yz = a.zy;
+    if (a.x > a.y) a.xy = a.yx;
+    float t = a.x + 1.0;
+    if (t > a.y) t = 0.5 * (a.x + a.y + sqrt(max(2.0 - (a.x - a.y) * (a.x - a.y), 0.0)));
+    if (t > a.z) {
+        /* shifted by a.x: the squares of large distances would cancel in float32 */
+        float b = a.y - a.x, g = a.z - a.x, sum = b + g;
+        t = a.x + (sum + sqrt(max(sum * sum - 3.0 * (b * b + g * g - 1.0), 0.0))) / 3.0;
+    }
+    return t;
+}
+
+void relax(int i, ivec3 c) {
+    if (frozen[i] != 0u) { distOut[i] = distIn[i]; return; }
+    vec3 a;
+    for (int d = 0; d < 3; d++) {
+        ivec3 e = ivec3(0);
+        e[d] = 1;
+        a[d] = min(distIn[cellIndex(c - e)], distIn[cellIndex(c + e)]);
+    }
+    distOut[i] = min(distIn[i], godunov(a));
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= pc.dims.x * pc.dims.y * pc.dims.z) return;
+    ivec3 c = cellCoord(i);
+    if (pc.mode == 0u) seed(i, c);
+    else if (pc.mode == 1u) relax(i, c);
+    else distOut[i] = clampToClass(implicitF[i] < 0.0 ? -distIn[i] : distIn[i], cells[i] & 3u);
+}

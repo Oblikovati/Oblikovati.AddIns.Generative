@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* mass_geo_matvec.comp (M3-F12 #12): race-free node-centric product y = P A P x with
+ * A_e = (sum_k coef[stride * e + k] * basis[first + k]) (x) I3. The basis holds the
+ * consistent H8 mass matrix (k = 0) and six Voigt stress-stiffness matrices
+ * (k = 1..6), so one shader serves the modal and the buckling eigenproblem. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer BasisBuf     { float basis[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf { int elemNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer CoefBuf      { float coef[]; };
+layout(std430, set = 0, binding = 3) readonly buffer NodeIncBuf   { int nodeInc[]; };
+layout(std430, set = 0, binding = 4) readonly buffer ProjBuf      { uint projWords[]; };
+layout(std430, set = 0, binding = 5) readonly buffer VecXBuf      { float xVec[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer VecYBuf     { float yVec[]; };
+
+layout(push_constant) uniform Push {
+    uint numNodes;
+    uint first;
+    uint stride;
+} pc;
+
+vec3 applyProj(uint nid, vec3 v) {
+    int off = int(projWords[nid]);
+    if (off < 0) return v;
+    uint b = uint(off);
+    mat3 rows = mat3(
+        uintBitsToFloat(projWords[b + 0u]), uintBitsToFloat(projWords[b + 1u]), uintBitsToFloat(projWords[b + 2u]),
+        uintBitsToFloat(projWords[b + 3u]), uintBitsToFloat(projWords[b + 4u]), uintBitsToFloat(projWords[b + 5u]),
+        uintBitsToFloat(projWords[b + 6u]), uintBitsToFloat(projWords[b + 7u]), uintBitsToFloat(projWords[b + 8u]));
+    return v * rows; /* row-major table: each GLSL column holds one matrix row */
+}
+
+float elemEntry(uint elemIdx, uint row, uint col) {
+    float acc = 0.0;
+    for (uint k = 0u; k < pc.stride; k++) {
+        acc += coef[pc.stride * elemIdx + k] * basis[64u * (pc.first + k) + 8u * row + col];
+    }
+    return acc;
+}
+
+void main() {
+    uint nid = gl_GlobalInvocationID.x;
+    if (nid >= pc.numNodes) return;
+
+    vec3 acc = vec3(0.0);
+    for (uint slot = 0u; slot < 8u; slot++) {
+        int packed = nodeInc[8u * nid + slot];
+        if (packed < 0) continue;
+        uint elemIdx = uint(packed >> 3);
+        uint row = uint(packed & 7);
+        for (uint c = 0u; c < 8u; c++) {
+            uint j = uint(elemNodes[8u * elemIdx + c]);
+            vec3 xj = applyProj(j, vec3(xVec[3u * j], xVec[3u * j + 1u], xVec[3u * j + 2u]));
+            acc += elemEntry(elemIdx, row, c) * xj;
+        }
+    }
+    vec3 outV = applyProj(nid, acc);
+    yVec[3u * nid + 0u] = outV.x;
+    yVec[3u * nid + 1u] = outV.y;
+    yVec[3u * nid + 2u] = outV.z;
+}

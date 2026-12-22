@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/* stress_pnorm.comp (M3-F11 #11): Relaxed element centroid von Mises stress
+ * sigma_hat_e = sqrt(rho_tilde_e) * sigma_vM(S0 * u_e) and max-normalized
+ * subgroup p-norm reduction:
+ *   mode == 0: evaluate elemStress[e] = sigma_hat_e and reduce workgroup max
+ *   mode == 1: reduce workgroup sum of (elemStress[e] / maxStress)^pExp */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer S0Buf         { float s0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer ElemNodesBuf  { int elemNodes[]; };
+layout(std430, set = 0, binding = 2) readonly buffer RhoPhysBuf    { float rhoPhys[]; };
+layout(std430, set = 0, binding = 3) readonly buffer DispBuf       { float uVec[]; };
+layout(std430, set = 0, binding = 4) buffer ElemStressBuf          { float elemStress[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer PartialsBuf  { float partials[]; };
+
+layout(push_constant) uniform Push {
+    uint numElems;
+    uint mode;
+    float paramA; /* mode 0: epsMPa; mode 1: maxStress */
+    float paramB; /* mode 1: pExp */
+} pc;
+
+shared float sS0[144];
+shared float sSubRed[64];
+
+float evalElemHatStress(uint eIdx, float epsMPa) {
+    float ue[24];
+    uint eb = 8u * eIdx;
+    for (uint c = 0u; c < 8u; c++) {
+        uint nb = 3u * uint(elemNodes[eb + c]);
+        ue[3u * c + 0u] = uVec[nb + 0u];
+        ue[3u * c + 1u] = uVec[nb + 1u];
+        ue[3u * c + 2u] = uVec[nb + 2u];
+    }
+    float sig[6];
+    for (uint r = 0u; r < 6u; r++) {
+        float acc = 0.0;
+        uint ro = 24u * r;
+        for (uint j = 0u; j < 24u; j++) {
+            acc += sS0[ro + j] * ue[j];
+        }
+        sig[r] = acc;
+    }
+    float vs0 = sig[0] - 0.5 * sig[1] - 0.5 * sig[2];
+    float vs1 = -0.5 * sig[0] + sig[1] - 0.5 * sig[2];
+    float vs2 = -0.5 * sig[0] - 0.5 * sig[1] + sig[2];
+    float vmSq = sig[0] * vs0 + sig[1] * vs1 + sig[2] * vs2 +
+                 3.0 * (sig[3] * sig[3] + sig[4] * sig[4] + sig[5] * sig[5]);
+    float vm = sqrt(max(vmSq, 0.0) + epsMPa * epsMPa);
+    float rt = max(rhoPhys[eIdx], 1e-9);
+    return sqrt(rt) * vm;
+}
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    if (pc.mode == 0u) {
+        for (uint k = lid; k < 144u; k += 64u) {
+            sS0[k] = s0[k];
+        }
+        barrier();
+    }
+
+    uint eIdx = gl_GlobalInvocationID.x;
+    uint sgId = gl_SubgroupID;
+    uint numSg = gl_NumSubgroups;
+
+    if (pc.mode == 0u) {
+        float val = 0.0;
+        if (eIdx < pc.numElems) {
+            val = evalElemHatStress(eIdx, pc.paramA);
+            elemStress[eIdx] = val;
+        }
+        float sgMax = subgroupMax(val);
+        if (subgroupElect()) {
+            sSubRed[sgId] = sgMax;
+        }
+        barrier();
+        if (lid == 0u) {
+            float wgMax = 0.0;
+            for (uint s = 0u; s < numSg; s++) {
+                wgMax = max(wgMax, sSubRed[s]);
+            }
+            partials[gl_WorkGroupID.x] = wgMax;
+        }
+        return;
+    }
+
+    float term = 0.0;
+    if (eIdx < pc.numElems && pc.paramA > 1e-30) {
+        float ratio = max(elemStress[eIdx] / pc.paramA, 0.0);
+        term = pow(ratio, pc.paramB);
+    }
+    float sgSum = subgroupAdd(term);
+    if (subgroupElect()) {
+        sSubRed[sgId] = sgSum;
+    }
+    barrier();
+    if (lid == 0u) {
+        float wgSum = 0.0;
+        for (uint s = 0u; s < numSg; s++) {
+            wgSum += sSubRed[s];
+        }
+        partials[gl_WorkGroupID.x] = wgSum;
+    }
+}

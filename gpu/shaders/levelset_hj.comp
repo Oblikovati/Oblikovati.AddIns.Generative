@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+
+/* levelset_hj.comp (M3-F13 #13): one explicit Hamilton-Jacobi step
+ * phi <- phi - dt V |grad phi| + s (kappa - mean kappa) |grad phi|.
+ * mode 0 evaluates the curvature, mode 1 averages (weight * kappa, weight) over 27 cells,
+ * mode 2 advances phi with Osher-Sethian upwinding and applies the bounds. */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer PhiInBuf     { float phi[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer PhiOutBuf   { float phiOut[]; };
+layout(std430, set = 0, binding = 2) readonly buffer SpeedBuf     { float speed[]; };
+layout(std430, set = 0, binding = 3) readonly buffer CellBuf      { uint cells[]; };
+layout(std430, set = 0, binding = 4) buffer KappaBuf              { float kappaF[]; };
+layout(std430, set = 0, binding = 5) readonly buffer MomentInBuf  { vec2 momentIn[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer MomentOutBuf { vec2 momentOut[]; };
+
+layout(push_constant) uniform Push {
+    ivec3 dims;
+    uint mode;
+    float dt;
+    float smoothing;
+} pc;
+
+ivec3 cellCoord(int i) { return ivec3(i % pc.dims.x, (i / pc.dims.x) % pc.dims.y, i / (pc.dims.x * pc.dims.y)); }
+int cellIndex(ivec3 c) {
+    ivec3 p = clamp(c, ivec3(0), pc.dims - 1);
+    return (p.z * pc.dims.y + p.y) * pc.dims.x + p.x;
+}
+
+/* Cell classes match packLevelSetCells in levelset_vulkan.go. */
+float clampToClass(float phi, uint cls) {
+    if (cls == 1u) return clamp(phi, -4.0, -1.0);
+    if (cls == 2u) return clamp(phi, 1.0, 4.0);
+    if (cls == 3u) return clamp(phi, 0.5, 4.0);
+    return clamp(phi, -4.0, 4.0);
+}
+
+const uint FREE_BIT = 4u;
+
+ivec3 unitStep(int d) { ivec3 e = ivec3(0); e[d] = 1; return e; }
+float at(ivec3 c) { return phi[cellIndex(c)]; }
+
+float surfaceWeight(int i) {
+    return (cells[i] & FREE_BIT) == 0u ? 0.0 : max(1.0 - abs(phi[i]) / 1.5, 0.0);
+}
+
+float mixedDifference(ivec3 c, int d, int e) {
+    ivec3 a = unitStep(d), b = unitStep(e);
+    return 0.25 * (at(c + a + b) - at(c + a - b) - at(c - a + b) + at(c - a - b));
+}
+
+float meanCurvature(int i, ivec3 c) {
+    vec3 g, h;
+    for (int d = 0; d < 3; d++) {
+        float lo = at(c - unitStep(d)), hi = at(c + unitStep(d));
+        g[d] = 0.5 * (hi - lo);
+        h[d] = (hi - phi[i]) + (lo - phi[i]);
+    }
+    float normSq = dot(g, g);
+    if (normSq < 1e-4) return 0.0;
+    float num = g.x * g.x * (h.y + h.z) + g.y * g.y * (h.x + h.z) + g.z * g.z * (h.x + h.y);
+    for (int d = 0; d < 3; d++) {
+        int e = (d + 1) % 3;
+        num -= 2.0 * g[d] * g[e] * mixedDifference(c, d, e);
+    }
+    return clamp(num / (normSq * sqrt(normSq)), -1.0, 1.0);
+}
+
+void curvature(int i, ivec3 c) {
+    float w = surfaceWeight(i);
+    kappaF[i] = w > 0.0 ? meanCurvature(i, c) : 0.0;
+    momentOut[i] = vec2(w * kappaF[i], w);
+}
+
+void average(int i, ivec3 c) {
+    vec2 acc = vec2(0.0);
+    for (int n = 0; n < 27; n++) acc += momentIn[cellIndex(c + ivec3(n % 3, (n / 3) % 3, n / 9) - 1)];
+    momentOut[i] = acc / 27.0;
+}
+
+void advance(int i, ivec3 c) {
+    float sgn = speed[i] < 0.0 ? -1.0 : 1.0, up = 0.0, central = 0.0;
+    for (int d = 0; d < 3; d++) {
+        float lo = at(c - unitStep(d)), hi = at(c + unitStep(d));
+        float back = max(sgn * (phi[i] - lo), 0.0), fwd = min(sgn * (hi - phi[i]), 0.0);
+        up += back * back + fwd * fwd;
+        central += 0.25 * (hi - lo) * (hi - lo);
+    }
+    float excess = surfaceWeight(i) > 0.0 ? kappaF[i] - momentIn[i].x / momentIn[i].y : 0.0;
+    float next = phi[i] - pc.dt * speed[i] * sqrt(up) + pc.smoothing * excess * sqrt(central);
+    phiOut[i] = clampToClass(next, cells[i] & 3u);
+}
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i >= pc.dims.x * pc.dims.y * pc.dims.z) return;
+    ivec3 c = cellCoord(i);
+    if (pc.mode == 0u) curvature(i, c);
+    else if (pc.mode == 1u) average(i, c);
+    else advance(i, c);
+}
