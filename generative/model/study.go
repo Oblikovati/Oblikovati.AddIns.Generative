@@ -244,6 +244,7 @@ type ManufacturingSpec struct {
 	ToolDiameterMM  float64             `json:"toolDiameterMm,omitempty"`
 	DraftAngleDeg   float64             `json:"draftAngleDeg,omitempty"`
 	SetupDirections []types.UnitVector  `json:"setupDirections,omitempty"`
+	MillingAxes     int                 `json:"millingAxes,omitempty"` // 3 (default) or 5
 }
 
 // OrthotropicProps defines directional engineering constants (MPa) for AnisotropicElastic materials (#9).
@@ -281,6 +282,7 @@ type Study struct {
 	Objective     Objective           `json:"objective"`
 	Manufacturing []ManufacturingSpec `json:"manufacturing"`
 	Materials     []MaterialCandidate `json:"materials"`
+	CostRates     *CostRates          `json:"costRates,omitempty"` // nil = DefaultCostRates
 }
 
 // StudySet holds all Generative Design studies attached to one CAD document.
@@ -475,6 +477,10 @@ func cloneStudy(src *Study, newID, newName string) *Study {
 	out.Manufacturing = append([]ManufacturingSpec(nil), src.Manufacturing...)
 	out.Materials = append([]MaterialCandidate(nil), src.Materials...)
 	out.LoadCases = cloneLoadCases(src.LoadCases)
+	if src.CostRates != nil {
+		rates := *src.CostRates
+		out.CostRates = &rates
+	}
 	return &out
 }
 
