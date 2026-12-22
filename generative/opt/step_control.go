@@ -2,11 +2,7 @@
 
 package opt
 
-import (
-	"math"
-
-	"oblikovati.org/generative/generative/solver/cpu"
-)
+import "math"
 
 const (
 	// stepViolationSlack is the relative constraint violation that one MMA step may
@@ -73,45 +69,6 @@ func (ev *designEval) betterThan(other *designEval) bool {
 	return ev.violation < other.violation
 }
 
-func executeMMAOptimizationLoop(st *mmaLoopState) (*OptimizeResult, error) {
-	beta := max(st.cfg.BetaStart, 1.0)
-	betaMax, period := max(st.cfg.BetaMax, beta), max(st.cfg.BetaPeriod, 8)
-	history := make([]StepLog, 0, st.cfg.MaxSteps)
-	ctl := &stepController{scale: 1}
-	for step := 1; step <= st.cfg.MaxSteps; step++ {
-		if next := cpu.NextSIMPBeta(step, period, beta, betaMax); next != beta {
-			beta = next
-			ctl.rebase()
-		}
-		logEntry, err := runSingleMMAStep(st, ctl, step, beta)
-		if err != nil {
-			return nil, err
-		}
-		history = append(history, logEntry)
-	}
-	return finalizeMMAResult(st, ctl.best, beta, history)
-}
-
-func runSingleMMAStep(st *mmaLoopState, ctl *stepController, step int, beta float64) (StepLog, error) {
-	ev, err := evaluateDesign(st, step, beta)
-	if err != nil {
-		return StepLog{}, err
-	}
-	if !ctl.admit(ev) {
-		ev.log.Rejected = true
-		st.mma.Retreat()
-	}
-	st.mma.SetMoveScale(ctl.scale)
-	from := ctl.accepted
-	next, err := st.mma.Step(from.rho, from.df0X, from.fVals, from.dfX)
-	if err != nil {
-		return StepLog{}, err
-	}
-	ev.log.MaxChange = largestChange(from.rho, next)
-	st.rho = next
-	return ev.log, nil
-}
-
 func largestChange(from, to []float64) float64 {
 	var peak float64
 	for i, v := range to {
@@ -158,20 +115,4 @@ func constraintViolation(st *mmaLoopState, fVals []float64, met stepConstraintMe
 		worst = max(worst, met.maxDispMM/st.cfg.MaxDisplacementMM-1)
 	}
 	return worst
-}
-
-func finalizeMMAResult(st *mmaLoopState, best *designEval, beta float64, history []StepLog) (*OptimizeResult, error) {
-	st.rho = best.rho
-	if err := forwardProjectAndModuli(st, beta); err != nil {
-		return nil, err
-	}
-	if _, _, err := solveForwardLoadCases(st); err != nil {
-		return nil, err
-	}
-	populateFinalElemStress(st)
-	return &OptimizeResult{
-		DesignRho: st.rho, FilteredRho: st.rhoHat, PhysicalRho: st.rhoPhys,
-		ElemStressMPa: st.elemStress, Displacements: st.disps, History: history,
-		Final: best.log, LimitsMet: best.violation <= feasibleViolation, FrozenPreserve: st.frozen,
-	}, nil
 }

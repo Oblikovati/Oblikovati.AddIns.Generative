@@ -67,21 +67,84 @@ type levelSetRun struct {
 	target float64 // element count equivalent of the Stage-A material volume
 }
 
+// LevelSetRefiner advances the refinement one step per call, so that a scheduler can pause
+// or cancel it between two elasticity solves (#16).
+type LevelSetRefiner struct {
+	run  *levelSetRun
+	phi  []float64
+	res  *LevelSetResult
+	next int
+}
+
+// NewLevelSetRefiner builds the initial signed distance of a density design. The caller
+// must call Close.
+//
+//	refiner, err := opt.NewLevelSetRefiner(grid, cases, rho, opt.DefaultLevelSetConfig(cfg))
+func NewLevelSetRefiner(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, rhoPhys []float64, cfg LevelSetConfig) (*LevelSetRefiner, error) {
+	run, err := newLevelSetRun(grid, cases, rhoPhys, cfg)
+	if err != nil {
+		return nil, err
+	}
+	phi, err := run.initialDistance(rhoPhys)
+	if err != nil {
+		_ = run.kernel.Close()
+		return nil, err
+	}
+	res := &LevelSetResult{Lattice: run.lat, InitialRoughness: run.curv.Roughness(phi)}
+	return &LevelSetRefiner{run: run, phi: run.preserveVolume(phi), res: res}, nil
+}
+
+// Done reports whether all steps are complete.
+//
+//	for !refiner.Done() { ... }
+func (r *LevelSetRefiner) Done() bool { return r.next > r.run.cfg.Steps }
+
+// Step evaluates the current boundary and moves it once.
+//
+//	entry, err := refiner.Step()
+func (r *LevelSetRefiner) Step() (LevelSetStep, error) {
+	if r.Done() {
+		return LevelSetStep{}, fmt.Errorf("opt: level-set step %d after the last step %d (expected Done() == false)", r.next, r.run.cfg.Steps)
+	}
+	speed, entry, err := r.run.evaluate(r.phi, r.next)
+	if err != nil {
+		return LevelSetStep{}, err
+	}
+	r.res.History = append(r.res.History, entry)
+	r.run.keepBest(r.res, r.phi, entry)
+	r.next++
+	if !r.Done() {
+		r.phi, err = r.run.advance(r.phi, speed)
+	}
+	return entry, err
+}
+
+// Result returns the best boundary of the steps so far.
+//
+//	res := refiner.Result()
+func (r *LevelSetRefiner) Result() *LevelSetResult { return r.res }
+
+// Close releases the kernel buffers.
+//
+//	err := refiner.Close()
+func (r *LevelSetRefiner) Close() error { return r.run.kernel.Close() }
+
 // RefineLevelSet replaces the 0.5 density contour of a converged Stage-A design by a
 // smooth signed-distance boundary with the same volume (#13).
 //
 //	res, err := opt.RefineLevelSet(grid, cases, stageA.PhysicalRho, opt.DefaultLevelSetConfig(cfg))
 func RefineLevelSet(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, rhoPhys []float64, cfg LevelSetConfig) (*LevelSetResult, error) {
-	run, err := newLevelSetRun(grid, cases, rhoPhys, cfg)
+	refiner, err := NewLevelSetRefiner(grid, cases, rhoPhys, cfg)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = run.kernel.Close() }()
-	phi, err := run.initialDistance(rhoPhys)
-	if err != nil {
-		return nil, err
+	defer func() { _ = refiner.Close() }()
+	for !refiner.Done() {
+		if _, err := refiner.Step(); err != nil {
+			return nil, err
+		}
 	}
-	return run.evolve(phi)
+	return refiner.Result(), nil
 }
 
 func newLevelSetRun(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, rhoPhys []float64, cfg LevelSetConfig) (*levelSetRun, error) {
@@ -111,25 +174,6 @@ func (r *levelSetRun) initialDistance(rhoPhys []float64) ([]float64, error) {
 		implicit[i] = 0.5 - rho
 	}
 	return r.kernel.Redistance(implicit)
-}
-
-func (r *levelSetRun) evolve(phi []float64) (*LevelSetResult, error) {
-	res := &LevelSetResult{Lattice: r.lat, InitialRoughness: r.curv.Roughness(phi)}
-	phi = r.preserveVolume(phi)
-	for step := 0; ; step++ {
-		speed, entry, err := r.evaluate(phi, step)
-		if err != nil {
-			return nil, err
-		}
-		res.History = append(res.History, entry)
-		r.keepBest(res, phi, entry)
-		if step == r.cfg.Steps {
-			return res, nil
-		}
-		if phi, err = r.advance(phi, speed); err != nil {
-			return nil, err
-		}
-	}
 }
 
 func (r *levelSetRun) advance(phi, speed []float64) ([]float64, error) {
@@ -169,9 +213,12 @@ func (r *levelSetRun) stressCap() float64 { return r.allowableStress() / (1 - li
 // on a cell face gives exactly 0 or 1.
 func (r *levelSetRun) elementFractions(phi []float64) []float64 {
 	out := make([]float64, len(r.lat.CellOf))
-	for e, c := range r.lat.CellOf {
-		out[e] = solidFraction(phi[c], cellReach(r.lat, phi, int(c)))
-	}
+	voxel.ForEachChunk(len(out), func(lo, hi int) {
+		for e := lo; e < hi; e++ {
+			c := int(r.lat.CellOf[e])
+			out[e] = solidFraction(phi[c], cellReach(r.lat, phi, c))
+		}
+	})
 	return out
 }
 

@@ -17,6 +17,7 @@ import (
 type fakeAttrHost struct {
 	stored   map[string]types.Variant
 	bodies   []wire.BodyInfo
+	docs     []wire.DocumentInfo
 	failSet  bool
 	failGet  bool
 	failList bool
@@ -46,6 +47,11 @@ func (f *fakeAttrHost) Call(method string, req []byte) ([]byte, error) {
 			return []byte(`{"found":false}`), nil
 		}
 		return json.Marshal(wire.AttributeResult{Found: true, Attribute: wire.AttributeInfo{Set: args.Set, Name: args.Name, Value: v}})
+	case wire.MethodDocumentsList:
+		if f.failList {
+			return nil, errors.New("host list failed")
+		}
+		return json.Marshal(wire.ListDocumentsResult{Documents: f.docs})
 	case wire.MethodBodyList:
 		if f.failList {
 			return nil, errors.New("body list failed")
@@ -169,5 +175,23 @@ func TestPersistenceAndRebindBodiesAndFaces(t *testing.T) {
 	host.failList = true
 	if _, err := model.RebindReferences(cli, loaded); err == nil {
 		t.Fatal("expected error when body.list fails")
+	}
+}
+
+func TestActiveDocumentIDReturnsTheSessionID(t *testing.T) {
+	host := &fakeAttrHost{}
+	if id, err := model.ActiveDocumentID(client.New(host)); err != nil || id != 0 {
+		t.Fatalf("no open document: id %d, error %v (expected 0)", id, err)
+	}
+	host.docs = []wire.DocumentInfo{{ID: 3}, {ID: 7, Active: true}}
+	if id, err := model.ActiveDocumentID(client.New(host)); err != nil || id != 7 {
+		t.Fatalf("id %d, error %v (expected the active document 7)", id, err)
+	}
+	host.failList = true
+	if _, err := model.ActiveDocumentID(client.New(host)); err == nil {
+		t.Fatal("the host failure is lost (expected an error)")
+	}
+	if _, err := model.ActiveDocumentID(nil); err == nil {
+		t.Fatal("a nil client is accepted (expected an error)")
 	}
 }

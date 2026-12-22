@@ -3,6 +3,7 @@
 package opt
 
 import (
+	"fmt"
 	"math"
 
 	"oblikovati.org/generative/generative/bc"
@@ -50,6 +51,9 @@ func initMMALoopState(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, k0 c
 	nExtra := countExtraConstraints(cfg.ExtraConstraints, len(cases))
 	nCon := countActiveConstraints(len(cases), hasMass, hasStress, hasDisp, nExtra)
 	xMin, xMax, rho0 := buildDesignBoundsAndInit(frozen, cfg.InitVolFrac)
+	if err := applyInitDesign(rho0, xMin, xMax, cfg.InitDesign); err != nil {
+		return nil, err
+	}
 	mma, err := NewMMASolver(xMin, xMax, nCon, cfg.MMA)
 	if err != nil {
 		return nil, err
@@ -93,6 +97,20 @@ func buildDesignBoundsAndInit(frozen []bool, initVol float64) ([]float64, []floa
 	return xMin, xMax, rho
 }
 
+// applyInitDesign overwrites the uniform start with a design from an earlier run (#16).
+func applyInitDesign(rho, xMin, xMax, init []float64) error {
+	if init == nil {
+		return nil
+	}
+	if len(init) != len(rho) {
+		return fmt.Errorf("opt: InitDesign has %d values (expected %d elements)", len(init), len(rho))
+	}
+	for i, v := range init {
+		rho[i] = min(max(v, xMin[i]), xMax[i])
+	}
+	return nil
+}
+
 func newMMALoopStateStruct(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, k0 cpu.Stiffness24, s0 StressMatrix144, cfg OptimizeConfig, proj DensityProjector, mma *MMASolver, frozen []bool, rho0 []float64, nCon int, hasMass, hasStress, hasDisp bool, nExtra int) *mmaLoopState {
 	n := len(frozen)
 	nCases := len(cases)
@@ -126,11 +144,15 @@ func forwardProjectAndModuli(st *mmaLoopState, beta float64) error {
 		return err
 	}
 	st.rhoHat, st.rhoPhys = hat, phys
+	st.updateModuli()
+	return nil
+}
+
+func (st *mmaLoopState) updateModuli() {
 	eMin := st.cfg.YoungsMPa * st.cfg.EminRatio
-	for i, rp := range phys {
+	for i, rp := range st.rhoPhys {
 		st.moduli[i], st.dEdPhys[i] = cpu.ModifiedSIMPModulus(rp, st.cfg.YoungsMPa, eMin, st.cfg.Penalty)
 	}
-	return nil
 }
 
 func solveForwardLoadCases(st *mmaLoopState) ([]float64, int, error) {

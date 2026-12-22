@@ -97,18 +97,31 @@ func BuildHierarchyOperators(grid *voxel.BrickGrid, k0Fine Stiffness24, elemModu
 		return nil, fmt.Errorf("cpu: BuildHierarchyOperators got grid=%v constraints=%v (expected both non-nil)", grid != nil, cset != nil)
 	}
 	levels = min(max(levels, 1), voxel.MultigridLevels)
-	ops := make([]*LevelOperator, levels)
-	ops[0] = newFineLevelOperator(grid.Levels[0], k0Fine, elemModuliMPa, cset)
-	for l := 1; l < levels; l++ {
-		ops[l] = restrictCoarseOperator(grid.Levels[l], ops[l-1])
+	ops := []*LevelOperator{newFineLevelOperator(grid.Levels[0], k0Fine, elemModuliMPa, cset)}
+	for len(ops) < levels {
+		coarse := restrictCoarseOperator(grid.Levels[len(ops)], ops[len(ops)-1])
+		ops = append(ops, coarse)
+		// Each extra level makes the preconditioner weaker, so the hierarchy ends at the
+		// first deep level that a direct solve can handle (#16).
+		if len(ops) >= minAdaptiveLevels && factorizeCoarsest(coarse) {
+			return ops, nil
+		}
 	}
-	coarsest := ops[levels-1]
-	// Factorize direct banded Cholesky on the coarsest grid (including tiny 8h grids; #10).
-	cDOFs := len(coarsest.Level.NodeCoords) * 3
-	if cDOFs > 0 && cDOFs <= 36000 && len(coarsest.Coupled) == 0 {
-		coarsest.cholesky = buildCoarseCholesky(coarsest)
-	}
+	factorizeCoarsest(ops[len(ops)-1])
 	return ops, nil
+}
+
+// minAdaptiveLevels is the depth from which the hierarchy may end early.
+const minAdaptiveLevels = 4
+
+// factorizeCoarsest prepares a direct banded Cholesky solve, also for tiny 8h grids (#10).
+// It reports false for a grid that is too large or has coupled supports.
+func factorizeCoarsest(op *LevelOperator) bool {
+	dofs := len(op.Level.NodeCoords) * 3
+	if op.cholesky == nil && dofs > 0 && dofs <= 36000 && len(op.Coupled) == 0 {
+		op.cholesky = buildCoarseCholesky(op)
+	}
+	return op.cholesky != nil
 }
 
 func newFineLevelOperator(lvl voxel.MGLevel, k0 Stiffness24, moduli []float64, cset *bc.ConstraintSet) *LevelOperator {

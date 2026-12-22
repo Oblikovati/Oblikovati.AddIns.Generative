@@ -47,9 +47,29 @@ func UnmarshalStudySet(raw []byte) (*StudySet, error) {
 	return &set, nil
 }
 
+// ActiveDocumentID returns the session ID of the active document, or 0 when none is open. The
+// attribute calls need this ID: unlike the view calls, they do not accept 0 for "active".
+//
+//	id, err := model.ActiveDocumentID(cli)
+func ActiveDocumentID(c *client.Client) (uint64, error) {
+	if c == nil {
+		return 0, fmt.Errorf("model: ActiveDocumentID got a nil client (expected *client.Client)")
+	}
+	res, err := c.Documents().List()
+	if err != nil {
+		return 0, fmt.Errorf("model: list documents: %w", err)
+	}
+	for _, d := range res.Documents {
+		if d.Active {
+			return d.ID, nil
+		}
+	}
+	return 0, nil
+}
+
 // SaveStudySet persists the StudySet into the target document's .opd attribute set.
 //
-//	err := model.SaveStudySet(cli, 0, set)
+//	err := model.SaveStudySet(cli, documentID, set)
 func SaveStudySet(c *client.Client, docID uint64, set *StudySet) error {
 	if c == nil {
 		return fmt.Errorf("model: nil host client for doc %d (expected non-nil *client.Client)", docID)
@@ -68,7 +88,7 @@ func SaveStudySet(c *client.Client, docID uint64, set *StudySet) error {
 // LoadStudySet restores a StudySet from the target document's .opd attribute set.
 // Returns (nil, nil) when no Generative Design attribute is stored on the document.
 //
-//	set, err := model.LoadStudySet(cli, 0)
+//	set, err := model.LoadStudySet(cli, documentID)
 func LoadStudySet(c *client.Client, docID uint64) (*StudySet, error) {
 	if c == nil {
 		return nil, fmt.Errorf("model: nil host client for doc %d (expected non-nil *client.Client)", docID)

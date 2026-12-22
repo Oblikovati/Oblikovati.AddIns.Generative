@@ -12,7 +12,9 @@
 
 #define OBK_VK_MAX_BINDINGS 16
 #define OBK_VK_MAX_PIPELINES 32
-#define OBK_VK_MAX_BUFFERS 256
+// Each outcome in progress holds its solver levels and manufacturing stages, and several run
+// at the same time (#16). Vulkan guarantees 4096 allocations per device.
+#define OBK_VK_MAX_BUFFERS 2048
 #define OBK_VK_MAX_PUSH_BYTES 128
 #define OBK_VK_RING_SLOTS 4
 

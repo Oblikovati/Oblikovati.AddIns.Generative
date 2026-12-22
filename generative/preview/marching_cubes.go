@@ -32,8 +32,24 @@ func ExtractIsoSurface(originMM [3]float64, pitchMM float64, dims [3]int, cellRh
 	if nx <= 0 || ny <= 0 || nz <= 0 || len(cellRho) < nx*ny*nz {
 		return Mesh{}
 	}
-	nodal := averageCellToNodalField(nx, ny, nz, cellRho)
-	return marchKuhnCubes(originMM, pitchMM, nx, ny, nz, nodal, isoLevel)
+	for d := range originMM {
+		originMM[d] -= pitchMM
+	}
+	nodal := averageCellToNodalField(nx+2, ny+2, nz+2, padWithVoid(nx, ny, nz, cellRho))
+	return marchKuhnCubes(originMM, pitchMM, nx+2, ny+2, nz+2, nodal, isoLevel)
+}
+
+// padWithVoid adds one empty layer on all sides. Without it, a solid cell on the border of
+// the lattice has no outer neighbour, and the surface stays open there (#16).
+func padWithVoid(nx, ny, nz int, cellRho []float64) []float64 {
+	out := make([]float64, (nx+2)*(ny+2)*(nz+2))
+	for z := range nz {
+		for y := range ny {
+			row := (z*ny + y) * nx
+			copy(out[((z+1)*(ny+2)+y+1)*(nx+2)+1:], cellRho[row:row+nx])
+		}
+	}
+	return out
 }
 
 func averageCellToNodalField(nx, ny, nz int, cellRho []float64) []float64 {
@@ -121,7 +137,7 @@ func sampleCubeCorners(originMM [3]float64, pitch float64, nnx, nny, cx, cy, cz 
 }
 
 // tetTriTable maps the 16 4-bit inside masks (bit k = 1 when v_k >= iso) to 1 or 2
-// outward-oriented triangles (pointing from high density toward low density) across
+// triangles that face from low density toward high density, across
 // local tet edges: e0=(0,1), e1=(1,2), e2=(2,0), e3=(0,3), e4=(1,3), e5=(2,3).
 var tetEdges = [6][2]int{{0, 1}, {1, 2}, {2, 0}, {0, 3}, {1, 3}, {2, 3}}
 
@@ -160,7 +176,7 @@ func (mb *meshBuilder) marchTet(nids [8]int, vals [8]float64, pts [8][3]float64,
 		v1 := mb.interpEdge(nids, vals, pts, tet[tetEdges[triEdges[i+1]][0]], tet[tetEdges[triEdges[i+1]][1]], iso)
 		v2 := mb.interpEdge(nids, vals, pts, tet[tetEdges[triEdges[i+2]][0]], tet[tetEdges[triEdges[i+2]][1]], iso)
 		if v0 != v1 && v1 != v2 && v0 != v2 {
-			mb.indices = append(mb.indices, v0, v1, v2)
+			mb.indices = append(mb.indices, v0, v2, v1) // the table winds inward for kuhnTets
 		}
 	}
 }

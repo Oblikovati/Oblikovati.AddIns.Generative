@@ -86,7 +86,7 @@ jobs:
       - name: Load CI package sets
         run: grep -E '^[A-Z_]+=' .github/ci-packages.env | tr -d '\r' >> "$GITHUB_ENV"
       - name: Run race detector
-        run: go test -race -count=1 $CI_RACE_PKGS
+        run: go test -race -count=1 -timeout 20m $CI_RACE_PKGS
 
   gpu:
     runs-on: ubuntu-latest

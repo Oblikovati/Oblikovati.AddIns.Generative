@@ -41,8 +41,8 @@ func TestRegisterWorkbenchContract(t *testing.T) {
 	if err := ui.RegisterWorkbench(client.New(host)); err != nil {
 		t.Fatalf("RegisterWorkbench failed: %v", err)
 	}
-	if len(host.calls) != 16 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
-		t.Fatalf("expected 1 env + 15 commands, got %d calls: %v", len(host.calls), host.calls)
+	if len(host.calls) != 21 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
+		t.Fatalf("expected 1 env + 20 commands, got %d calls: %v", len(host.calls), host.calls)
 	}
 	if err := ui.RegisterWorkbench(client.New(&fakeUIHost{failOn: wire.MethodUIRegisterParallelEnvironment})); err == nil {
 		t.Fatal("expected error on env failure")
@@ -70,26 +70,26 @@ func TestNodeRefBrowserInspectorMonitorAndHighlight(t *testing.T) {
 	_ = st.AssignBodyRole("B2", "Fluid", model.RoleFluidPath)
 	_ = st.AddSymmetryPlane(model.SymmetryPlane{ID: "SX", Name: "YZ"}, types.Vector{X: 1})
 
-	if err := ui.RefreshStudyBrowser(cli, set); err != nil {
+	if err := ui.RefreshStudyBrowser(cli, set, nil); err != nil {
 		t.Fatalf("RefreshStudyBrowser failed: %v", err)
 	}
-	if err := ui.RefreshStudyBrowser(cli, nil); err != nil {
+	if err := ui.RefreshStudyBrowser(cli, nil, nil); err != nil {
 		t.Fatalf("RefreshStudyBrowser(nil) should be no-op: %v", err)
 	}
-	if err := ui.RefreshStudyBrowser(nil, set); err == nil {
+	if err := ui.RefreshStudyBrowser(nil, set, nil); err == nil {
 		t.Fatal("expected error for nil client")
 	}
 
-	if err := ui.RefreshStudyInspector(cli, st, false); err != nil {
+	if err := ui.RefreshStudyInspector(cli, st, nil, false); err != nil {
 		t.Fatalf("RefreshStudyInspector failed: %v", err)
 	}
 	if host.lastWindow.Visible || host.lastWindow.Placement == nil || host.lastWindow.Placement.Startup != types.StartupWithEnvironment || len(host.lastWindow.Breadcrumbs) == 0 {
 		t.Fatalf("inspector contract mismatch: %+v", host.lastWindow)
 	}
-	if err := ui.RefreshStudyInspector(cli, nil, false); err != nil {
+	if err := ui.RefreshStudyInspector(cli, nil, nil, false); err != nil {
 		t.Fatalf("RefreshStudyInspector(nil study) should be no-op: %v", err)
 	}
-	if err := ui.RefreshStudyInspector(nil, st, false); err == nil {
+	if err := ui.RefreshStudyInspector(nil, st, nil, false); err == nil {
 		t.Fatal("expected error for nil client")
 	}
 

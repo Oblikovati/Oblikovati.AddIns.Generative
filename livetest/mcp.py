@@ -54,14 +54,25 @@ class MCPClient:
         """Invoke an MCP tool, raise on error, and decode the text payload JSON.
 
         Example:
-            bodies = client.call_ok("list_bodies")
+            bodies = client.call_ok("body_list")
+        """
+        decoded: JSONObject = json.loads(self.call_text(name, args))
+        return decoded
+
+    def call_text(self, name: str, args: JSONObject | None = None) -> str:
+        """Invoke an MCP tool that answers with a sentence, and raise on error.
+
+        Example:
+            client.call_text("set_camera", {"eye": [0, -100, 50], "target": [0, 0, 0]})
         """
         res: JSONObject = self.call(name, args)
         if "error" in res:
             raise RuntimeError(f"MCP tool {name!r} failed with {res['error']!r} (expected JSON-RPC result)")
         text_payload: str = _extract_first_content_text(name, res)
-        decoded: JSONObject = json.loads(text_payload)
-        return decoded
+        result: JSONValue = res["result"]
+        if isinstance(result, dict) and result.get("isError"):
+            raise RuntimeError(f"MCP tool {name!r} refused the call: {text_payload} (expected success)")
+        return text_payload
 
     def _post(self, payload: JSONObject, want_body: bool = True) -> JSONObject | None:
         encoded_payload: bytes = json.dumps(payload).encode("utf-8")
@@ -105,6 +116,8 @@ def _extract_first_content_text(tool_name: str, res: JSONObject) -> str:
     content_val: JSONValue = result_val.get("content")
     if not isinstance(content_val, list) or not content_val or not isinstance(content_val[0], dict):
         raise RuntimeError(f"MCP tool {tool_name!r} content={content_val!r} (expected non-empty content item list)")
+    if content_val[0].get("type") == "image":
+        return ""
     txt: JSONValue = content_val[0].get("text")
     if not isinstance(txt, str):
         raise RuntimeError(f"MCP tool {tool_name!r} text={txt!r} (expected JSON string)")

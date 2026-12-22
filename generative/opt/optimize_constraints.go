@@ -14,14 +14,13 @@ func evaluateAllConstraints(st *mmaLoopState, step int) ([]float64, [][]float64,
 	var fVals []float64
 	var dfPhys [][]float64
 	var met stepConstraintMetrics
-	cgSum := 0
 	if st.hasMassCon {
 		fv, df := evalMassConstraint(st)
 		fVals, dfPhys = append(fVals, fv), append(dfPhys, df)
 	}
-	fVals, dfPhys, met.maxStressMPa, cgSum = appendStressAndDispConstraints(st, step, fVals, dfPhys, &met.maxDispMM, cgSum)
-	if cgSum < 0 {
-		return nil, nil, met, 0, fmt.Errorf("opt: adjoint solve failed at step %d (expected convergent MGCG)", step)
+	cgSum, err := appendStressAndDispConstraints(st, step, &fVals, &dfPhys, &met)
+	if err != nil {
+		return nil, nil, met, 0, fmt.Errorf("opt: constraints at step %d: %w", step, err)
 	}
 	return appendExtraConstraints(st, fVals, dfPhys, met, cgSum)
 }
@@ -39,32 +38,31 @@ func evalMassConstraint(st *mmaLoopState) (float64, []float64) {
 	return curMass/max(st.cfg.TargetMassKg, 1e-12) - 1.0, df
 }
 
-func appendStressAndDispConstraints(st *mmaLoopState, step int, fVals []float64, dfPhys [][]float64, maxDispOut *float64, cgSum int) ([]float64, [][]float64, float64, int) {
-	var peakStress, peakDisp float64
+func appendStressAndDispConstraints(st *mmaLoopState, step int, fVals *[]float64, dfPhys *[][]float64, met *stepConstraintMetrics) (int, error) {
+	cgSum := 0
 	for l := range st.cases {
-		ms, md, cg, ok := evalCaseStressAndDisp(st, step, l, &fVals, &dfPhys)
-		if !ok {
-			return nil, nil, 0, -1
+		peakStress, peakDisp, cg, err := evalCaseStressAndDisp(st, step, l, fVals, dfPhys)
+		if err != nil {
+			return 0, fmt.Errorf("load case %d: %w", l+1, err)
 		}
-		peakStress = max(peakStress, ms)
-		peakDisp = max(peakDisp, md)
+		met.maxStressMPa = max(met.maxStressMPa, peakStress)
+		met.maxDispMM = max(met.maxDispMM, peakDisp)
 		cgSum += cg
 	}
-	*maxDispOut = peakDisp
-	return fVals, dfPhys, peakStress, cgSum
+	return cgSum, nil
 }
 
-func evalCaseStressAndDisp(st *mmaLoopState, step, l int, fVals *[]float64, dfPhys *[][]float64) (float64, float64, int, bool) {
+func evalCaseStressAndDisp(st *mmaLoopState, step, l int, fVals *[]float64, dfPhys *[][]float64) (float64, float64, int, error) {
 	cg := 0
 	maxSig, dPeak, err := measureAndAppendCaseStress(st, step, l, fVals, dfPhys, &cg)
 	if err != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, err
 	}
 	dCase, cgDisp, err := measureAndAppendCaseDisp(st, step, l, fVals, dfPhys)
 	if err != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, err
 	}
-	return maxSig, max(dPeak, dCase), cg + cgDisp, true
+	return maxSig, max(dPeak, dCase), cg + cgDisp, nil
 }
 
 func measureAndAppendCaseStress(st *mmaLoopState, step, l int, fVals *[]float64, dfPhys *[][]float64, cgOut *int) (float64, float64, error) {
@@ -86,7 +84,7 @@ func measureAndAppendCaseStress(st *mmaLoopState, step, l int, fVals *[]float64,
 }
 
 func appendNormalizedStressCon(st *mmaLoopState, step, l int, maxSig, pNorm float64, dSigDRho []float64, fVals *[]float64, dfPhys *[][]float64) {
-	st.stressNormC[l] = updateAdaptiveNormFactor(st.stressNormC[l], step, maxSig, pNorm)
+	st.stressNormC[l] = updateAdaptiveNormFactor(st.stressNormC[l], step <= st.cfg.FirstStep, maxSig, pNorm)
 	scale := st.stressNormC[l] / max(st.cfg.YieldMPa/st.cfg.SafetyFactor, 1e-9)
 	*fVals = append(*fVals, scale*pNorm-1.0)
 	*dfPhys = append(*dfPhys, scaleSliceCopy(dSigDRho, scale))
@@ -122,7 +120,7 @@ func measureAndAppendCaseDisp(st *mmaLoopState, step, l int, fVals *[]float64, d
 	if err != nil {
 		return 0, 0, err
 	}
-	st.dispNormC[l] = updateAdaptiveNormFactor(st.dispNormC[l], step, dEval.MaxDispMM, dEval.PNormMM)
+	st.dispNormC[l] = updateAdaptiveNormFactor(st.dispNormC[l], step <= st.cfg.FirstStep, dEval.MaxDispMM, dEval.PNormMM)
 	scale := st.dispNormC[l] / max(st.cfg.MaxDisplacementMM, 1e-9)
 	sens := CompleteAdjointSensitivity(st.grid.Levels[0].ElemNodes, st.k0, u, lam, st.dEdPhys, nil, alc.ElementGravityDerivative())
 	*fVals = append(*fVals, scale*dEval.PNormMM-1.0)
@@ -130,12 +128,12 @@ func measureAndAppendCaseDisp(st *mmaLoopState, step, l int, fVals *[]float64, d
 	return dEval.MaxDispMM, stats.Iterations, nil
 }
 
-func updateAdaptiveNormFactor(prev float64, step int, trueMax, pNorm float64) float64 {
+func updateAdaptiveNormFactor(prev float64, first bool, trueMax, pNorm float64) float64 {
 	if pNorm <= 1e-30 || trueMax <= 1e-30 {
 		return 1.0
 	}
 	ratio := min(max(trueMax/pNorm, 0.5), 8.0)
-	if step <= 1 {
+	if first {
 		return ratio
 	}
 	return 0.5*prev + 0.5*ratio

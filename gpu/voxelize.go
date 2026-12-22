@@ -25,6 +25,7 @@ type PreparedVoxelScene struct {
 	symmetry      []model.SymmetryPlane
 	packed        gpuPackedBVHs
 	candidates    []voxel.BrickCoord
+	keep          func(pMM [3]float64) bool
 }
 
 // PrepareVoxelizerScene constructs per-body SAH BVHs (preserving exact boolean
@@ -43,7 +44,7 @@ func PrepareVoxelizerScene(in voxel.DomainInput) (*PreparedVoxelScene, error) {
 	return &PreparedVoxelScene{
 		origin: origin, pitchMM: in.PitchMM, bandMM: band, brickDims: brickDims,
 		exactEnvelope: in.ExactEnvelope, symmetry: in.SymmetryPlanes,
-		packed: packRoleBVHsForGPU(in.Meshes), candidates: candidateBrickCoords(brickDims),
+		packed: packRoleBVHsForGPU(in.Meshes), candidates: candidateBrickCoords(brickDims), keep: in.Keep,
 	}, nil
 }
 
@@ -85,6 +86,7 @@ func (d *Device) VoxelizePreparedSceneTimed(sc *PreparedVoxelScene) (*voxel.Bric
 	}
 	gpuDur := time.Since(gpuStart)
 	asmStart := time.Now()
+	voxel.KeepBand(sc.origin, sc.pitchMM, active, sc.keep)
 	grid := voxel.AssembleSparseGridWithBand(sc.origin, sc.pitchMM, sc.bandMM, sc.brickDims, active, sc.symmetry)
 	return grid, gpuDur, time.Since(asmStart), nil
 }

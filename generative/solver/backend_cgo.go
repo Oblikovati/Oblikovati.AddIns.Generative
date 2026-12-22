@@ -6,6 +6,8 @@ package solver
 
 import (
 	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/mfg"
+	"oblikovati.org/generative/generative/opt"
 	"oblikovati.org/generative/generative/solver/cpu"
 	"oblikovati.org/generative/generative/voxel"
 	"oblikovati.org/generative/gpu"
@@ -53,3 +55,18 @@ func (v *vulkanBackend) RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.Assembled
 func (v *vulkanBackend) Close() error {
 	return v.dev.Close()
 }
+
+func (v *vulkanBackend) ConfigureOptimize(grid *voxel.BrickGrid, cfg opt.OptimizeConfig) (opt.OptimizeConfig, error) {
+	return v.dev.ConfigureOptimize(grid, cfg)
+}
+
+func (v *vulkanBackend) ConfigureLevelSet(cfg opt.LevelSetConfig) opt.LevelSetConfig {
+	cfg.Kernel = v.dev.NewLevelSetKernel
+	return cfg
+}
+
+func (v *vulkanBackend) ConfigureStability(cfg StabilityConfig) StabilityConfig {
+	return WithVulkanStability(cfg, v.dev)
+}
+
+func (v *vulkanBackend) Stages() mfg.StageFactory { return gpu.Stages{Dev: v.dev} }

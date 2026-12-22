@@ -3,8 +3,6 @@
 package opt
 
 import (
-	"fmt"
-
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/solver/cpu"
@@ -102,6 +100,8 @@ type OptimizeConfig struct {
 	ElasticSolver     LinearElasticSolver
 	StressEvaluator   StressAdjointEvaluator
 	ExtraConstraints  []ConstraintSource
+	InitDesign        []float64 // starting design variables; nil = uniform InitVolFrac
+	FirstStep         int       // step number of InitDesign in the continuation; 0 = 1
 }
 
 // DefaultOptimizeConfig returns default MMA optimization settings for a material and objective (#11).
@@ -207,19 +207,16 @@ func (p *conicHeavisideProjector) Backward(dJDRhoPhys []float64, _, _ float64) (
 //
 //	res, err := opt.RunMMAOptimize(grid, loadCases, cfg)
 func RunMMAOptimize(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, cfg OptimizeConfig) (*OptimizeResult, error) {
-	if grid == nil || len(cases) == 0 {
-		return nil, fmt.Errorf("opt: RunMMAOptimize got grid=%v cases=%d (expected non-nil BrickGrid and >= 1 load case)", grid != nil, len(cases))
-	}
-	cfg = normalizeOptimizeConfig(grid, cfg)
-	k0, s0, err := buildElasticAndStressKernels(cfg, grid.PitchMM)
+	run, err := NewOptimizer(grid, cases, cfg)
 	if err != nil {
 		return nil, err
 	}
-	st, err := initMMALoopState(grid, cases, k0, s0, cfg)
-	if err != nil {
-		return nil, err
+	for !run.Done() {
+		if _, err := run.Step(); err != nil {
+			return nil, err
+		}
 	}
-	return executeMMAOptimizationLoop(st)
+	return run.Finish()
 }
 
 func normalizeOptimizeConfig(grid *voxel.BrickGrid, cfg OptimizeConfig) OptimizeConfig {
@@ -254,6 +251,7 @@ func normalizeOptimizeNumerics(grid *voxel.BrickGrid, cfg OptimizeConfig) Optimi
 	if cfg.InitVolFrac <= 0 {
 		cfg.InitVolFrac = max(cfg.TargetVolFrac, 0.5)
 	}
+	cfg.FirstStep = max(cfg.FirstStep, 1)
 	if cfg.ElasticSolver == nil {
 		cfg.ElasticSolver = cpu.SolveElasticity
 	}

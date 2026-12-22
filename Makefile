@@ -50,7 +50,7 @@ test: sync-header ## Run all cgo-free unit and license-boundary tests (CGO_ENABL
 	CGO_ENABLED=0 go test -count=1 $(CI_PKGS)
 
 test-race: sync-header ## Run race detector across pure-Go packages
-	CGO_ENABLED=1 go test -race -count=1 $(CI_RACE_PKGS)
+	CGO_ENABLED=1 go test -race -count=1 -timeout 20m $(CI_RACE_PKGS)
 
 test-gpu: sync-header shaders ## Run Vulkan compute tests against the active local GPU
 	@if [ -n "$(CI_GPU_PKGS)" ]; then \

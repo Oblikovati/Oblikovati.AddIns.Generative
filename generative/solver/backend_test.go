@@ -15,7 +15,9 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
+// fakeGPUBackend reports a Vulkan device and computes on the CPU.
 type fakeGPUBackend struct {
+	solver.Backend
 	closed bool
 }
 
@@ -25,25 +27,13 @@ func (f *fakeGPUBackend) Info() solver.BackendInfo {
 
 func (f *fakeGPUBackend) IsHardwareGPU() bool { return true }
 
-func (f *fakeGPUBackend) Voxelize(in voxel.DomainInput) (*voxel.BrickGrid, error) {
-	return voxel.BuildBrickGridCPU(in)
-}
-
-func (f *fakeGPUBackend) SolveElasticity(grid *voxel.BrickGrid, k0 cpu.Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, rhs []float64, cfg cpu.SolveConfig) ([]float64, cpu.SolveStats, error) {
-	return cpu.SolveElasticity(grid, k0, elemModuliMPa, cset, rhs, cfg)
-}
-
-func (f *fakeGPUBackend) RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error) {
-	return cpu.RunSIMP(grid, loadCases, cfg)
-}
-
 func (f *fakeGPUBackend) Close() error {
 	f.closed = true
 	return nil
 }
 
 func TestSelectBackendPrefersVulkanAndFallsBackToCPU(t *testing.T) {
-	fake := &fakeGPUBackend{}
+	fake := &fakeGPUBackend{Backend: solver.NewCPUBackend("fake")}
 	selected := solver.SelectBackend(func() (solver.Backend, error) {
 		return fake, nil
 	})

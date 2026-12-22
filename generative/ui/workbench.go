@@ -38,7 +38,12 @@ const (
 	CmdCriteria       = "generative.criteria"
 	CmdRunPreCheck    = "generative.runPreCheck"
 	CmdPreviewer      = "generative.previewer"
+	CmdGenerate       = "generative.generate"
+	CmdPauseOutcome   = "generative.pauseOutcome"
+	CmdCancelOutcome  = "generative.cancelOutcome"
+	CmdStopAll        = "generative.stopAll"
 	CmdExplore        = "generative.explore"
+	CmdReport         = "generative.report"
 	CmdFinish         = "generative.finish"
 )
 
@@ -64,7 +69,12 @@ var ribbonCommands = []commandDef{
 	{CmdCriteria, "Criteria", "Criteria", "Edit objectives, limits, and materials", glyphCriteria, glyphSmall, types.LargeIconButton, types.ButtonControl},
 	{CmdRunPreCheck, "Pre-Check", "Generate", "Validate study readiness", glyphPreCheck, glyphSmall, types.LargeIconButton, types.ButtonControl},
 	{CmdPreviewer, "Previewer", "Generate", "Toggle fast 64^3 15-step live 3D topology preview", glyphPreviewer, glyphPreviewerSmall, types.LargeIconButton, types.ToggleControl},
-	{CmdExplore, "Explore", "Explore", "Inspect generated outcomes", glyphExplore, glyphSmall, types.LargeIconButton, types.ButtonControl},
+	{CmdGenerate, "Generate", "Generate", "Compute all materials and manufacturing methods of the study", glyphGenerate, glyphSmall, types.LargeIconButton, types.ButtonControl},
+	{CmdPauseOutcome, "Pause / Resume", "Generate", "Pause or resume the selected outcome", glyphPause, glyphSmall, types.SmallIconButton, types.ButtonControl},
+	{CmdCancelOutcome, "Cancel Outcome", "Generate", "Cancel the selected outcome", glyphStop, glyphSmall, types.SmallIconButton, types.ButtonControl},
+	{CmdStopAll, "Stop All", "Generate", "Cancel all outcomes that are not complete", glyphStop, glyphSmall, types.SmallIconButton, types.ButtonControl},
+	{CmdExplore, "Explore", "Explore", "Compare the outcomes of the study", glyphExplore, glyphSmall, types.LargeIconButton, types.ToggleControl},
+	{CmdReport, "Report", "Explore", "Save an HTML and Markdown comparison report", glyphStudy, glyphSmall, types.SmallIconButton, types.ButtonControl},
 	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", glyphFinish, glyphSmall, types.LargeIconButton, types.ButtonControl},
 }
 
@@ -92,9 +102,9 @@ func buildEnvironmentSpec() wire.EnvironmentSpec {
 		Layout: &wire.WorkspaceLayoutSpec{
 			EnvironmentID:     EnvironmentID,
 			LeftBrowserPaneID: BrowserPaneID,
-			RightWindowIDs:    []string{InspectorDockID},
+			RightWindowIDs:    []string{InspectorDockID, OutcomeDockID},
 			RightActiveID:     InspectorDockID,
-			BottomWindowIDs:   []string{MonitorDockID},
+			BottomWindowIDs:   []string{MonitorDockID, ExploreDockID},
 			BottomActiveID:    MonitorDockID,
 		},
 	}

@@ -86,8 +86,7 @@ func RunFromMeshes(study *model.Study, meshes []*voxel.WeldedMesh, eval bc.Norma
 	if iso <= 0 {
 		iso = 0.22
 	}
-	cellField := unpackDenseVoxelDensities(grid, simpRes.PhysicalRho)
-	surf := ExtractIsoSurface(grid.OriginMM, grid.PitchMM, grid.VoxelDims, cellField, iso)
+	surf := SurfaceOfDensity(grid, simpRes.PhysicalRho, iso)
 	return &Result{Grid: grid, SIMP: simpRes, Surface: surf, Elapsed: time.Since(t0), UsedGPU: usedGPU, HardwareGPU: hwGPU}, nil
 }
 
@@ -315,6 +314,13 @@ func IndexMeshesByKey(meshes []*voxel.WeldedMesh) map[string]*voxel.WeldedMesh {
 		}
 	}
 	return out
+}
+
+// SurfaceOfDensity extracts the surface where an element density field crosses iso.
+//
+//	surface := preview.SurfaceOfDensity(grid, physicalRho, 0.45)
+func SurfaceOfDensity(grid *voxel.BrickGrid, rho []float64, iso float64) Mesh {
+	return ExtractIsoSurface(grid.OriginMM, grid.PitchMM, grid.VoxelDims, unpackDenseVoxelDensities(grid, rho), iso)
 }
 
 func unpackDenseVoxelDensities(grid *voxel.BrickGrid, activeRho []float64) []float64 {

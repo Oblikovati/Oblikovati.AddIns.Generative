@@ -30,6 +30,15 @@ workbench add-in for Oblikovati (`module oblikovati.org/generative`, `Go 1.27`).
   - `generative/mfg`: Differentiable manufacturing filters (minimum thickness,
     additive overhang, 2.5/3/5-axis milling, 2-axis cutting, die casting) with exact
     adjoints, and independent audits for supports, tool access, and die lock.
+  - `generative/study`, `generative/scheduler`: Candidate materials (up to 8) from the host
+    library and the local cascade. Tier 1 computes all material and method pairs on 96 cells
+    and shares optimizer steps between similar materials. Tier 2 refines the best outcomes,
+    and each outcome that the user selects, on 256 cells. Each outcome can be paused,
+    resumed, and cancelled. An outcome is acceptable only when it meets all limits and solid
+    material connects its loads to the supports.
+  - `generative/outcome`, `generative/cost`, `generative/report`: Metrics, four checkpoints
+    per outcome, Pareto front, surface fields, part cost, and self-contained HTML and
+    Markdown reports.
   - `generative/preview`: One-click $<1.5\text{ s}$ 15-step $64^3$ Live 3D Previewer
     streaming crack-free Marching-Cubes meshes to `ClientGraphics.AddMesh`.
 - **Vulkan 1.3 Compute Backend (`gpu/`, `CGO_ENABLED=1`):** Isolated plain-C
@@ -43,8 +52,11 @@ workbench add-in for Oblikovati (`module oblikovati.org/generative`, `Go 1.27`).
   `mfg_casting.comp`) validated on local GPUs
   (`make test-gpu`) and Mesa `lavapipe` (`make ci-gpu`).
 
-The study engine does not start the `opt` and `mfg` pipeline yet; the multi-outcome
-scheduler (#16) connects it to the workbench.
+**Generate** starts the cascade and opens the Explore workspace: a scatter plot, a table with
+filters, checkpoints, a comparison of two outcomes, and heatmaps of stress, safety factor,
+displacement, and design role. The studies are saved in the document; the outcomes exist only
+in the session. Select an outcome in the table or in the study browser, because the host API
+has no event for a click in a plot.
 
 ## Build and Verification
 
@@ -52,6 +64,8 @@ scheduler (#16) connects it to the workbench.
 make ci-local
 ```
 
-Live `Oblikovati.AddIns.MCPBridge` viewport preview verification lives in
-`livetest/e2e_m2_previewer.py` (gated upstream on `Oblikovati#4378` host alignment
-to `oblikovati.org/api v0.171.0`).
+`livetest/e2e_m4_explore.py` runs a study with 3 materials and 3 methods on the bodies and
+materials of a running Rust host, writes the report, and captures each outcome in the
+viewport. It needs `Oblikovati.AddIns.MCPBridge`. `livetest/e2e_m2_previewer.py` drives the
+workbench itself; it is blocked until the host keeps the UI state of add-ins between calls
+(`Oblikovati#4387`).

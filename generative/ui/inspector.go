@@ -9,6 +9,7 @@ import (
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/model"
+	materials "oblikovati.org/generative/generative/study"
 )
 
 const (
@@ -30,19 +31,19 @@ const (
 // StartupWithEnvironment placement, breadcrumbs, tabbed 40%/60% accordion rows,
 // and pinned Footer CTAs (#3).
 //
-//	err := ui.RefreshStudyInspector(cli, study, false)
-func RefreshStudyInspector(c *client.Client, study *model.Study, visible bool) error {
+//	err := ui.RefreshStudyInspector(cli, study, catalog, false)
+func RefreshStudyInspector(c *client.Client, study *model.Study, catalog []materials.CatalogEntry, visible bool) error {
 	if c == nil {
 		return fmt.Errorf("ui: RefreshStudyInspector got nil client (expected non-nil *client.Client)")
 	}
 	if study == nil {
 		return nil
 	}
-	_, err := c.DockableWindows().Set(buildInspectorSpec(study, visible))
+	_, err := c.DockableWindows().Set(buildInspectorSpec(study, catalog, visible))
 	return err
 }
 
-func buildInspectorSpec(study *model.Study, visible bool) wire.DockableWindowSpec {
+func buildInspectorSpec(study *model.Study, catalog []materials.CatalogEntry, visible bool) wire.DockableWindowSpec {
 	return wire.DockableWindowSpec{
 		ID:      InspectorDockID,
 		Title:   fmt.Sprintf("Study Inspector — %s", study.Name),
@@ -56,19 +57,21 @@ func buildInspectorSpec(study *model.Study, visible bool) wire.DockableWindowSpe
 		Placement: &wire.DockPlacementSpec{
 			Slot: types.DockRight, Startup: types.StartupWithEnvironment, EnvironmentID: EnvironmentID,
 		},
-		Controls: []wire.PanelControlSpec{buildInspectorTabs(study)},
+		Controls: []wire.PanelControlSpec{buildInspectorTabs(study, catalog)},
 		Footer: &wire.PanelFooterSpec{
-			PrimaryLabel: "Run Pre-Check", PrimaryCommandID: CmdRunPreCheck,
+			PrimaryLabel: "Generate", PrimaryCommandID: CmdGenerate, SecondaryLabel: "Run Pre-Check", SecondaryCommandID: CmdRunPreCheck,
 		},
 	}
 }
 
-func buildInspectorTabs(st *model.Study) wire.PanelControlSpec {
+func buildInspectorTabs(st *model.Study, catalog []materials.CatalogEntry) wire.PanelControlSpec {
 	return wire.PanelControlSpec{
 		Kind: types.PanelTabs,
 		ID:   "tabs:inspector",
 		Children: []wire.PanelControlSpec{
 			{Kind: types.PanelAccordion, Title: "Objectives & Limits", Children: []wire.PanelControlSpec{buildObjectiveGrid(st)}},
+			buildMaterialSection(st, catalog),
+			buildMethodSection(st),
 			{Kind: types.PanelAccordion, Title: "Synthesis Resolution", Children: []wire.PanelControlSpec{
 				{Kind: types.PanelSegmented, ID: CtrlResolution, Text: "Resolution", Value: string(st.Resolution), Options: []string{string(model.ResolutionCoarse), string(model.ResolutionMedium), string(model.ResolutionFine)}},
 			}},
