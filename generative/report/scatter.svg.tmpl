@@ -1,0 +1,21 @@
+{{define "scatter"}}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{.Title}}" font-family="system-ui, sans-serif" font-size="12">
+<style>
+.ink{fill:#191919}.soft{fill:#666}.grid{stroke:#e3e3e3}.front{fill:none;stroke:#257de0;stroke-width:2}.best{fill:#257de0;stroke:#fff;stroke-width:2;paint-order:stroke}.other{fill:#8a8a8a;stroke:#fff;stroke-width:2;paint-order:stroke}.key{fill:#666}
+@media (prefers-color-scheme:dark){.ink{fill:#efefef}.soft{fill:#9c9c9c}.grid{stroke:#383838}.front{stroke:#338ced}.best{fill:#338ced;stroke:#191919}.other{fill:#8a8a8a;stroke:#191919}.key{fill:#9c9c9c}}
+</style>
+{{- range .YTicks}}
+<line class="grid" x1="{{$.Left}}" x2="{{$.Right}}" y1="{{.At}}" y2="{{.At}}"/><text class="soft" x="{{$.Left}}" dx="-8" y="{{.At}}" dy="4" text-anchor="end">{{.Text}}</text>
+{{- end}}
+{{- range .XTicks}}
+<text class="soft" x="{{.At}}" y="{{$.Bottom}}" dy="16" text-anchor="middle">{{.Text}}</text>
+{{- end}}
+<text class="soft" x="{{.Right}}" y="{{.Bottom}}" dy="34" text-anchor="end">{{.XTitle}}</text>
+<text class="soft" x="{{.Left}}" y="{{.Top}}" dy="-8">{{.YTitle}}</text>
+<polyline class="front" points="{{.Front}}"/>
+{{- range .Markers}}
+<g transform="translate({{.X}} {{.Y}})"><title>{{.Tip}}</title><path class="{{if .Best}}best{{else}}other{{end}}" d="{{.Shape}}"/><text class="ink" x="10" y="-6">{{.Label}}</text></g>
+{{- end}}
+{{- range .Legend}}
+<path class="key" transform="translate({{.X}} {{$.Height}}) translate(6 -12)" d="{{.Shape}}"/><text class="soft" x="{{.TextX}}" dx="6" y="{{$.Height}}" dy="-8">{{.Method}}</text>
+{{- end}}
+</svg>{{end}}

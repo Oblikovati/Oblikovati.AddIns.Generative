@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+:root{color-scheme:light dark;--surface:#fff;--ink:#191919;--soft:#666;--line:#e3e3e3}
+@media (prefers-color-scheme:dark){:root{--surface:#191919;--ink:#efefef;--soft:#9c9c9c;--line:#383838}}
+body{margin:0 auto;max-width:1080px;padding:32px 24px;background:var(--surface);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+h1{font-size:26px;margin:0}h2{font-size:18px;margin:36px 0 10px}h3{font-size:15px;margin:0 0 6px}
+.soft,figcaption,footer{color:var(--soft)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 12px 6px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--soft);font-weight:500}
+figure{margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px}
+.cards article{border:1px solid var(--line);border-radius:8px;padding:12px}
+.cards img{width:100%;border-radius:4px;display:block;margin-bottom:8px}
+.cards p{margin:4px 0}
+footer{margin-top:40px;font-size:13px}
+@media print{body{max-width:none}article{break-inside:avoid}}
+</style>
+</head>
+<body>
+<h1>{{.Title}}</h1>
+<p class="soft">{{.Created}}</p>
+<p>{{.Summary}}</p>
+<h2>Trade-off</h2>
+<figure>{{template "scatter" .Scatter}}<figcaption>The number is the outcome number and the shape is the manufacturing method. Blue outcomes are on the best trade-off line. An outcome that does not meet all limits is not on the line.</figcaption></figure>
+{{template "table" .Results}}
+<h2>Outcomes</h2>
+<div class="cards">
+{{- range .Cards}}
+<article>{{if .Picture}}<img src="{{.Picture}}" alt="{{.Title}}">{{end}}<h3>{{.Title}}</h3><p class="soft">{{.Status}}</p>
+{{- if .Drivers}}<p>Cost: {{range $i, $d := .Drivers}}{{if $i}}, {{end}}{{$d}}{{end}}</p>{{end}}
+{{- if .Remark}}<p>{{.Remark}}</p>{{end}}</article>
+{{- end}}
+</div>
+{{- range .Inputs}}{{template "table" .}}{{end}}
+<footer>{{.Footnote}}</footer>
+</body>
+</html>
+{{define "table"}}<h2>{{.Title}}</h2>
+<div class="scroll"><table><thead><tr>{{range .Header}}<th>{{.}}</th>{{end}}</tr></thead><tbody>
+{{- range .Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody></table></div>
+{{end}}
