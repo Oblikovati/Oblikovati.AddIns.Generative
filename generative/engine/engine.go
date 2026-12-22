@@ -16,13 +16,14 @@ import (
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/outcome"
 	"oblikovati.org/generative/generative/preview"
+	"oblikovati.org/generative/generative/scheduler"
 	"oblikovati.org/generative/generative/solver"
 	"oblikovati.org/generative/generative/space"
+	"oblikovati.org/generative/generative/study"
 	"oblikovati.org/generative/generative/ui"
 )
-
-const eventQueueDepth = 64
 
 type faceTargetRef struct {
 	bodyKey string
@@ -84,10 +85,35 @@ type Engine struct {
 	themeKind        types.ThemeKind
 	activeLoadCaseID string
 	drafts           panelDrafts
-	eventCh          chan []byte
+	box              *mailbox
 	doneCh           chan struct{}
 	studies          *model.StudySet
 	offsets          *space.OffsetRegistry
+
+	queue   OutcomeQueue
+	refresh *coalescer
+	// The engine goroutine is the only user of the fields below, so they need no lock.
+	catalog []study.CatalogEntry
+	explore exploreSession
+}
+
+// OutcomeQueue computes the study matrix in the background.
+type OutcomeQueue interface {
+	Start(p scheduler.Problem) error
+	Outcomes() []outcome.Outcome
+	Pause(id string) error
+	Resume(id string) error
+	Cancel(id string) error
+	CancelAll()
+	Promote(id string) error
+	Close()
+}
+
+// QueueBuilder creates the queue with the backend, logger, and change signal of the engine.
+type QueueBuilder func(deps scheduler.Deps) OutcomeQueue
+
+func defaultQueue(deps scheduler.Deps) OutcomeQueue {
+	return scheduler.New(scheduler.DefaultConfig(), deps)
 }
 
 // NewEngine constructs an Engine with a silent JSON logger and default solver Backend.
@@ -109,13 +135,23 @@ func NewEngineWithLogger(caller client.Caller, logger *slog.Logger) *Engine {
 //
 //	eng := engine.NewEngineWithDeps(caller, logger, solver.NewCPUBackend("test"))
 func NewEngineWithDeps(caller client.Caller, logger *slog.Logger, backend solver.Backend) *Engine {
+	return NewEngineWithQueue(caller, logger, backend, defaultQueue)
+}
+
+// NewEngineWithQueue also injects the queue that computes the outcomes (#16).
+//
+//	eng := engine.NewEngineWithQueue(caller, logger, backend, func(scheduler.Deps) engine.OutcomeQueue { return fake })
+func NewEngineWithQueue(caller client.Caller, logger *slog.Logger, backend solver.Backend, build QueueBuilder) *Engine {
 	log, b, owns := resolveEngineDeps(logger, backend)
 	e := &Engine{
 		client: client.New(caller), logger: log, backend: b, ownsBackend: owns,
 		themeKind: types.ThemeDark, drafts: defaultPanelDrafts(),
-		eventCh: make(chan []byte, eventQueueDepth), doneCh: make(chan struct{}),
+		box: newMailbox(), doneCh: make(chan struct{}),
 		studies: model.NewDefaultStudySet(), offsets: space.NewOffsetRegistry(),
 	}
+	e.explore.begin(nil)
+	e.refresh = &coalescer{interval: refreshInterval, box: e.box, run: e.refreshOutcomes}
+	e.queue = build(scheduler.Deps{Backend: b, Logger: log, Notify: e.refresh.request})
 	go e.runEventLoop()
 	return e
 }
@@ -159,7 +195,7 @@ func (e *Engine) Start() error {
 	return nil
 }
 
-// Shutdown closes the FIFO event queue, drains queued events, releases
+// Shutdown stops the computation, drains the queued events, restores the viewport, releases
 // transient offset handles, and closes the owned compute solver backend.
 //
 //	eng.Shutdown()
@@ -170,9 +206,12 @@ func (e *Engine) Shutdown() {
 		return
 	}
 	e.closed = true
-	close(e.eventCh)
 	e.mu.Unlock()
+	e.queue.CancelAll()
+	e.box.close()
 	<-e.doneCh
+	e.queue.Close()
+	e.leaveExplore()
 	e.offsets.ReleaseAll(e.client)
 	if e.ownsBackend && e.backend != nil {
 		_ = e.backend.Close()
@@ -187,12 +226,7 @@ func (e *Engine) Notify(raw []byte) {
 		return
 	}
 	payload := append([]byte(nil), raw...)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
-		return
-	}
-	e.eventCh <- payload
+	e.box.post(func() { e.dispatchEvent(payload) })
 }
 
 // Automation reports that public generative.* automation RPCs are deferred to M6-F26 (#26).
@@ -204,8 +238,8 @@ func (e *Engine) Automation(method string, _ []byte) ([]byte, error) {
 
 func (e *Engine) runEventLoop() {
 	defer close(e.doneCh)
-	for raw := range e.eventCh {
-		e.dispatchEvent(raw)
+	for task := e.box.next(); task != nil; task = e.box.next() {
+		task()
 	}
 }
 
@@ -245,10 +279,10 @@ func (e *Engine) syncWorkbench() error {
 	if !inEnv {
 		return nil
 	}
-	if err := ui.RefreshStudyBrowser(e.client, set); err != nil {
+	if err := ui.RefreshStudyBrowser(e.client, set, e.queue.Outcomes()); err != nil {
 		return err
 	}
-	if err := ui.RefreshStudyInspector(e.client, active, showInsp); err != nil {
+	if err := ui.RefreshStudyInspector(e.client, active, e.catalog, showInsp); err != nil {
 		return err
 	}
 	rep := model.EvaluatePreCheck(active, nil)
@@ -276,8 +310,10 @@ func (e *Engine) enterEnvironment(entering bool) error {
 	}
 	e.mu.Unlock()
 	if entering {
+		e.loadCatalog()
 		return e.syncWorkbench()
 	}
+	e.leaveExplore()
 	e.clearViewportOverlaysOnExit(wasPreview)
 	return nil
 }

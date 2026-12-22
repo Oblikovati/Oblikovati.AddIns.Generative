@@ -7,7 +7,6 @@ import (
 
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
-	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/preview"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
@@ -32,6 +31,8 @@ func (e *Engine) applyBrowserNodeSelection(ref ui.NodeRef) {
 	case ui.NodeLoadCase:
 		e.selectStudyAndCase(ref.StudyID, ref.EntityID)
 		e.refreshBoundaryGlyphs()
+	case ui.NodeOutcome:
+		e.selectOutcome(ref.EntityID)
 	case ui.NodeBody:
 		if ref.EntityID != "" {
 			e.logIfErr("highlight browser body", ui.HighlightDiagnosticEntity(e.client, ref.EntityID))
@@ -59,6 +60,7 @@ func (e *Engine) onThemeChanged(raw []byte) {
 	prevActive, prevMesh := e.previewActive, e.lastPreviewMesh
 	e.mu.Unlock()
 	e.logIfErr("refresh role overlays on theme change", space.RefreshRoleOverlays(e.client, e.activeStudy()))
+	e.drawOverlays()
 	if prevActive && len(prevMesh.Indices) > 0 {
 		e.logIfErr("refresh preview mesh theme", preview.StreamPreviewMesh(e.client, prevMesh, theme))
 	}
@@ -90,8 +92,7 @@ func (e *Engine) runPreCheck() error {
 	e.mu.Lock()
 	e.monitorVisible = true
 	e.mu.Unlock()
-	rep := model.EvaluatePreCheck(e.activeStudy(), space.TransientBRepOverlapChecker{Client: e.client, Offsets: e.offsets})
-	return ui.ShowMonitorAndPreCheck(e.client, rep, nil, true)
+	return ui.ShowMonitorAndPreCheck(e.client, e.preCheck(e.activeStudy()), nil, true)
 }
 
 func (e *Engine) toggleLivePreviewer() error {

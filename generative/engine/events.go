@@ -57,6 +57,8 @@ func (e *Engine) dispatchInteractiveEvent(evType string, raw []byte) bool {
 		e.onViewportPicked(raw)
 	case wire.EventTaskPanelClosed:
 		e.onTaskPanelClosed(raw)
+	case wire.EventFileDialogChosen:
+		e.onReportPathChosen(raw)
 	default:
 		return false
 	}
@@ -145,13 +147,13 @@ func (e *Engine) executeConditionsOrNavCommand(cmdID string) error {
 	case ui.CmdAddLoad:
 		e.clearTargetSelection()
 		return bc.ShowLoadPanel(e.client)
-	case ui.CmdCriteria, ui.CmdExplore:
+	case ui.CmdCriteria:
 		return e.syncWorkbench()
 	case ui.CmdFinish:
 		_, err := e.client.UI().ActivateParallelEnvironment("")
 		return err
 	default:
-		return fmt.Errorf("generative: unknown command %q (expected registered generative.* command)", cmdID)
+		return e.executeOutcomeCommand(cmdID)
 	}
 }
 
@@ -349,7 +351,7 @@ func (e *Engine) onPanelValueChanged(raw []byte) {
 		e.logger.Warn("generative: decode panel value event failed", "err", err)
 		return
 	}
-	if e.handleStringPanelControl(ev) {
+	if e.handleExploreControl(ev) || e.handleSetupControl(ev) || e.handleStringPanelControl(ev) {
 		return
 	}
 	val, err := strconv.ParseFloat(strings.TrimSpace(ev.Value), 64)
