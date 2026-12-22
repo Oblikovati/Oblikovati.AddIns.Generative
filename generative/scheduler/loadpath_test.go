@@ -148,3 +148,14 @@ func TestGuardLimitsTheDisplacementOfTheFineRun(t *testing.T) {
 		}
 	}
 }
+
+func TestFineProgressCountsTheSecondChance(t *testing.T) {
+	r := &fineRun{ws: &workspace{cfg: Config{CoarseSteps: 30, FineSteps: 8}}, limit: 38}
+	if got := r.optimized(34); got != 0.5 {
+		t.Errorf("progress %g after 4 of 8 fine steps (expected 0.5)", got)
+	}
+	r.limit = 46
+	if got := r.optimized(38); got != 0.5 {
+		t.Errorf("progress %g after 8 of 16 fine steps (expected 0.5)", got)
+	}
+}
