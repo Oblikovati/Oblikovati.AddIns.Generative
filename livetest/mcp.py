@@ -56,7 +56,13 @@ class MCPClient:
         Example:
             bodies = client.call_ok("body_list")
         """
-        decoded: JSONObject = json.loads(self.call_text(name, args))
+        res: JSONObject = self.call(name, args)
+        text: str = _successful_text(name, res)
+        result: JSONValue = res["result"]
+        structured: JSONValue = result.get("structuredContent") if isinstance(result, dict) else None
+        if isinstance(structured, dict):
+            return structured  # the text is then only a sentence
+        decoded: JSONObject = json.loads(text)
         return decoded
 
     def call_text(self, name: str, args: JSONObject | None = None) -> str:
@@ -65,14 +71,7 @@ class MCPClient:
         Example:
             client.call_text("set_camera", {"eye": [0, -100, 50], "target": [0, 0, 0]})
         """
-        res: JSONObject = self.call(name, args)
-        if "error" in res:
-            raise RuntimeError(f"MCP tool {name!r} failed with {res['error']!r} (expected JSON-RPC result)")
-        text_payload: str = _extract_first_content_text(name, res)
-        result: JSONValue = res["result"]
-        if isinstance(result, dict) and result.get("isError"):
-            raise RuntimeError(f"MCP tool {name!r} refused the call: {text_payload} (expected success)")
-        return text_payload
+        return _successful_text(name, self.call(name, args))
 
     def _post(self, payload: JSONObject, want_body: bool = True) -> JSONObject | None:
         encoded_payload: bytes = json.dumps(payload).encode("utf-8")
@@ -95,6 +94,16 @@ class MCPClient:
                 self.session_id = sid
             body_text: str = resp.read().decode("utf-8")
             return body_text
+
+
+def _successful_text(name: str, res: JSONObject) -> str:
+    if "error" in res:
+        raise RuntimeError(f"MCP tool {name!r} failed with {res['error']!r} (expected JSON-RPC result)")
+    text_payload: str = _extract_first_content_text(name, res)
+    result: JSONValue = res["result"]
+    if isinstance(result, dict) and result.get("isError"):
+        raise RuntimeError(f"MCP tool {name!r} refused the call: {text_payload} (expected success)")
+    return text_payload
 
 
 def _parse_sse_or_json(raw: str) -> JSONObject | None:

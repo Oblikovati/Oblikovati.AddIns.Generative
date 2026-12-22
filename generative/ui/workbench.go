@@ -44,6 +44,9 @@ const (
 	CmdStopAll        = "generative.stopAll"
 	CmdExplore        = "generative.explore"
 	CmdReport         = "generative.report"
+	CmdDesignSolid    = "generative.designSolid"
+	CmdDesignPlate    = "generative.designPlate"
+	CmdExportMesh     = "generative.exportMesh"
 	CmdFinish         = "generative.finish"
 )
 
@@ -75,6 +78,9 @@ var ribbonCommands = []commandDef{
 	{CmdStopAll, "Stop All", "Generate", "Cancel all outcomes that are not complete", glyphStop, glyphSmall, types.SmallIconButton, types.ButtonControl},
 	{CmdExplore, "Explore", "Explore", "Compare the outcomes of the study", glyphExplore, glyphSmall, types.LargeIconButton, types.ToggleControl},
 	{CmdReport, "Report", "Explore", "Save an HTML and Markdown comparison report", glyphStudy, glyphSmall, types.SmallIconButton, types.ButtonControl},
+	{CmdDesignSolid, "Design from Outcome", "Create", "Add the selected outcome to the Part as a solid with exact Preserves", glyphDesign, glyphSmall, types.LargeIconButton, types.ButtonControl},
+	{CmdDesignPlate, "Sketch and Extrude", "Create", "Rebuild a 2-Axis Cutting outcome as constrained sketches and extrusions", glyphDesign, glyphSmall, types.SmallIconButton, types.ButtonControl},
+	{CmdExportMesh, "Export Mesh", "Create", "Save the selected outcome as a watertight STL or OBJ file", glyphDesign, glyphSmall, types.SmallIconButton, types.ButtonControl},
 	{CmdFinish, "Finish Generative", "Exit", "Exit Generative Design environment", glyphFinish, glyphSmall, types.LargeIconButton, types.ButtonControl},
 }
 

@@ -11,6 +11,7 @@ import (
 	"oblikovati.org/generative/generative/opt"
 	"oblikovati.org/generative/generative/outcome"
 	"oblikovati.org/generative/generative/preview"
+	"oblikovati.org/generative/generative/voxel"
 )
 
 const (
@@ -83,8 +84,7 @@ func evaluateCheckpoint(d *domain, cfg opt.OptimizeConfig, spec model.Manufactur
 		return cp, err
 	}
 	surface := preview.SurfaceOfDensity(d.grid, from.rho, level)
-	cp.Surface = preview.WeldCells(surface, d.grid.OriginMM, d.grid.PitchMM)
-	if cp.Fields, err = outcome.ProjectFields(d.grid, from.rho, res, cp.Surface); err != nil {
+	if err := keepShape(&cp, d, res, from.rho, level, surface); err != nil {
 		return cp, err
 	}
 	cp.Broken, cp.LimitsMet = !holds, holds && res.LimitsMet && stable(from.log, d.problem.Study.Objective)
@@ -125,4 +125,15 @@ func finite(v float64) float64 {
 		return 0
 	}
 	return v
+}
+
+// keepShape stores the surface for the view, and the density for the CAD promotion (#22).
+func keepShape(cp *outcome.Checkpoint, d *domain, res *opt.DesignAnalysis, rho []float64, level float64, surface preview.Mesh) (err error) {
+	cp.Level = level
+	if cp.Design, err = voxel.NewDesignSnapshot(d.grid, rho); err != nil {
+		return err
+	}
+	cp.Surface = preview.WeldCells(surface, d.grid.OriginMM, d.grid.PitchMM)
+	cp.Fields, err = outcome.ProjectFields(d.grid, rho, res, cp.Surface)
+	return err
 }

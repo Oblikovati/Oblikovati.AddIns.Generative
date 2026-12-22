@@ -75,43 +75,46 @@ func pointAABBDistSq(p, lo, hi [3]float64) float64 {
 }
 
 // pointTriDistSq computes the exact squared Euclidean distance between point p
-// and triangle tri (Ericson, Real-Time Collision Detection §5.1.5).
-func pointTriDistSq(p [3]float64, tri BVHTri) float64 {
+// and triangle tri.
+func pointTriDistSq(p [3]float64, tri BVHTri) float64 { return distSqTo(p, closestOnTri(p, tri)) }
+
+// closestOnTri returns the point of tri nearest to p (Ericson, Real-Time Collision
+// Detection §5.1.5).
+func closestOnTri(p [3]float64, tri BVHTri) [3]float64 {
 	ab, ac, ap := Sub3(tri.B, tri.A), Sub3(tri.C, tri.A), Sub3(p, tri.A)
 	d1, d2 := Dot3(ab, ap), Dot3(ac, ap)
 	if d1 <= 0 && d2 <= 0 {
-		return Dot3(ap, ap)
+		return tri.A
 	}
 	bp := Sub3(p, tri.B)
 	d3, d4 := Dot3(ab, bp), Dot3(ac, bp)
 	if d3 >= 0 && d4 <= d3 {
-		return Dot3(bp, bp)
+		return tri.B
 	}
 	vc := d1*d4 - d3*d2
 	if vc <= 0 && d1 >= 0 && d3 <= 0 {
-		return distSqTo(p, madd3(tri.A, ab, d1/(d1-d3)))
+		return madd3(tri.A, ab, d1/(d1-d3))
 	}
-	return pointTriDistSqTail(p, tri, ab, ac, [4]float64{d1, d2, d3, d4}, vc)
+	return closestOnTriTail(p, tri, ab, ac, [4]float64{d1, d2, d3, d4}, vc)
 }
 
-func pointTriDistSqTail(p [3]float64, tri BVHTri, ab, ac [3]float64, d [4]float64, vc float64) float64 {
+func closestOnTriTail(p [3]float64, tri BVHTri, ab, ac [3]float64, d [4]float64, vc float64) [3]float64 {
 	cp := Sub3(p, tri.C)
 	d5, d6 := Dot3(ab, cp), Dot3(ac, cp)
 	if d6 >= 0 && d5 <= d6 {
-		return Dot3(cp, cp)
+		return tri.C
 	}
 	vb := d5*d[1] - d[0]*d6
 	if vb <= 0 && d[1] >= 0 && d6 <= 0 {
-		return distSqTo(p, madd3(tri.A, ac, d[1]/(d[1]-d6)))
+		return madd3(tri.A, ac, d[1]/(d[1]-d6))
 	}
 	va := d[2]*d6 - d5*d[3]
 	if va <= 0 && (d[3]-d[2]) >= 0 && (d5-d6) >= 0 {
 		w := (d[3] - d[2]) / ((d[3] - d[2]) + (d5 - d6))
-		return distSqTo(p, madd3(tri.B, Sub3(tri.C, tri.B), w))
+		return madd3(tri.B, Sub3(tri.C, tri.B), w)
 	}
 	denom := 1.0 / (va + vb + vc)
-	proj := madd3(madd3(tri.A, ab, vb*denom), ac, vc*denom)
-	return distSqTo(p, proj)
+	return madd3(madd3(tri.A, ab, vb*denom), ac, vc*denom)
 }
 
 func madd3(a, dir [3]float64, s float64) [3]float64 {

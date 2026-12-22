@@ -8,6 +8,7 @@ import (
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/brep"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/outcome"
 )
@@ -40,6 +41,7 @@ func PatchOutcomeDock(c *client.Client, v ExploreView, all []outcome.Outcome, st
 	controls := stateControls(v, all)
 	controls = append(controls, displayControls(v, st)...)
 	controls = append(controls, compareControls(v, all)...)
+	controls = append(controls, designControls(v)...)
 	controls = append(controls, metricTable(v, all, st), costTable(v, all))
 	_, err := c.DockableWindows().PatchControls(OutcomeDockID, controls)
 	return err
@@ -54,6 +56,7 @@ func outcomeDock(v ExploreView, all []outcome.Outcome, st *model.Study, visible 
 		section("Display", displayControls(v, st)...),
 		section("Metrics", metricTable(v, all, st)),
 		section("Compare", compareControls(v, all)...),
+		section("Design from Outcome", designControls(v)...),
 		section("Relative Cost", costTable(v, all)),
 	)
 	return wire.DockableWindowSpec{
@@ -131,6 +134,19 @@ func compareControls(v ExploreView, all []outcome.Outcome) []wire.PanelControlSp
 	return []wire.PanelControlSpec{
 		dropdown(CtrlCompare, "Compare With", value, options),
 		{Kind: types.PanelSegmented, ID: CtrlCompareMode, Text: "Layout", Value: choose(v.CompareOverlay, compareOverlay, compareBeside), Options: []string{compareBeside, compareOverlay}},
+	}
+}
+
+func designControls(v ExploreView) []wire.PanelControlSpec {
+	var densities []string
+	for _, d := range brep.PatchDensities() {
+		densities = append(densities, d.Label())
+	}
+	return []wire.PanelControlSpec{
+		{Kind: types.PanelSegmented, ID: CtrlPatchDensity, Text: "Patch Density", Value: v.Density.Label(), Options: densities, Tooltip: "Number of faces of the solid: a fine body is more accurate, but slower to edit"},
+		{Kind: types.PanelButton, ID: "outcome:designSolid", Text: "Design from Outcome", CommandID: CmdDesignSolid},
+		{Kind: types.PanelButton, ID: "outcome:designPlate", Text: "Sketch and Extrude", CommandID: CmdDesignPlate},
+		{Kind: types.PanelButton, ID: "outcome:exportMesh", Text: "Export Mesh", CommandID: CmdExportMesh},
 	}
 }
 

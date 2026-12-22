@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 
+	"oblikovati.org/generative/generative/brep"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/outcome"
 )
@@ -60,6 +61,7 @@ const (
 	CtrlShowObstacle   = "outcome:showObstacle"
 	CtrlCompare        = "outcome:compare"
 	CtrlCompareMode    = "outcome:compareMode"
+	CtrlPatchDensity   = "outcome:patchDensity"
 )
 
 // ExploreView is what the user selected in the Explore workspace.
@@ -75,6 +77,7 @@ type ExploreView struct {
 	LoadCase       int // -1 = worst case
 	ShowPreserve   bool
 	ShowObstacle   bool
+	Density        brep.PatchDensity // of the solid from the outcome
 }
 
 // NewExploreView returns mass against cost, the final checkpoint, and the stress field.
@@ -128,6 +131,7 @@ var viewEdits = map[string]viewEdit{
 	CtrlShowObstacle:   overlayEdit(func(v *ExploreView) *bool { return &v.ShowObstacle }),
 	CtrlCompare:        editCompare,
 	CtrlCompareMode:    editCompareMode,
+	CtrlPatchDensity:   editPatchDensity,
 }
 
 // Apply changes the view from a control event. handled is false when the control does not
@@ -292,6 +296,14 @@ func editCompare(v *ExploreView, value string, all []outcome.Outcome, _ *model.S
 func editCompareMode(v *ExploreView, value string, _ []outcome.Outcome, _ *model.Study) ViewChange {
 	v.CompareOverlay = value == compareOverlay
 	return ChangeDesign
+}
+
+// editPatchDensity changes no picture: the density applies to the next solid.
+func editPatchDensity(v *ExploreView, value string, _ []outcome.Outcome, _ *model.Study) ViewChange {
+	if d, err := brep.PatchDensityByLabel(value); err == nil {
+		v.Density = d
+	}
+	return 0
 }
 
 // loadCaseOptions starts with the envelope, so that option index - 1 is the load case.

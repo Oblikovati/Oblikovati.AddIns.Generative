@@ -47,16 +47,25 @@ func (e *Engine) reportInput() reportInput {
 	return reportInput{Study: e.explore.study, Outcomes: e.queue.Outcomes(), GeneratedAt: time.Now()}
 }
 
-func (e *Engine) onReportPathChosen(raw []byte) {
+func (e *Engine) onFileChosen(raw []byte) {
 	var ev wire.FileDialogChosenEvent
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		e.logger.Warn("generative: decode file dialog event failed", "err", err)
 		return
 	}
-	if ev.ID != reportDialogID || ev.Cancelled || len(ev.Paths) == 0 {
+	if ev.Cancelled || len(ev.Paths) == 0 {
 		return
 	}
-	files, err := e.saveReport(ev.Paths[0])
+	switch ev.ID {
+	case reportDialogID:
+		e.onReportPathChosen(ev.Paths[0])
+	case meshDialogID:
+		e.onMeshPathChosen(ev.Paths[0])
+	}
+}
+
+func (e *Engine) onReportPathChosen(path string) {
+	files, err := e.saveReport(path)
 	if err != nil {
 		e.showStatus("The report was not saved: " + err.Error())
 		return

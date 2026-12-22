@@ -32,6 +32,9 @@ func TestSweepGivesFourCheckpointsForEveryOutcome(t *testing.T) {
 			if len(cp.Surface.Indices) == 0 || m.MassKg <= 0 || m.MaxStressMPa <= 0 || m.MaxDisplacementMM <= 0 || m.CostIndex < 100-1e-9 && k == 3 {
 				t.Fatalf("%s checkpoint %d: %d indices, %+v (expected a surface and positive metrics)", o.Name(), k+1, len(cp.Surface.Indices), m)
 			}
+			if cp.Design == nil || cp.Level <= 0 || cp.Level >= 1 {
+				t.Fatalf("%s checkpoint %d: design %v, level %g (expected a snapshot and a level in 0..1)", o.Name(), k+1, cp.Design != nil, cp.Level)
+			}
 			if n := len(cp.Surface.CoordsCM) / 3; len(cp.Fields.StressMPa[0]) != n || len(cp.Fields.Role) != n {
 				t.Fatalf("%s checkpoint %d: field sizes differ from %d vertices", o.Name(), k+1, n)
 			}

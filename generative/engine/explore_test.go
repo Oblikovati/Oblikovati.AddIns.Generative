@@ -16,6 +16,7 @@ import (
 
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
+	"oblikovati.org/generative/generative/brep/breptest"
 	"oblikovati.org/generative/generative/engine"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/model"
@@ -91,6 +92,7 @@ type fakeDocumentHost struct {
 	status   []string
 	capture  bool // the host can write viewport pictures
 	dialogs  int
+	cad      *breptest.Host // answers the modelling calls, if set
 }
 
 func newFakeDocumentHost() *fakeDocumentHost {
@@ -112,6 +114,10 @@ func newFakeDocumentHost() *fakeDocumentHost {
 
 func (f *fakeDocumentHost) Call(method string, req []byte) ([]byte, error) {
 	f.mu.Lock()
+	if f.cad != nil && cadCall(method) {
+		defer f.mu.Unlock()
+		return f.cad.Call(method, req)
+	}
 	reply, handled := f.reply(method, req)
 	f.mu.Unlock()
 	if handled {
@@ -142,6 +148,8 @@ func (f *fakeDocumentHost) reply(method string, req []byte) (any, bool) {
 		f.dialogs++
 	case wire.MethodViewportCapture:
 		return f.captureView(req), true
+	case wire.MethodBodyCalculateFacets:
+		return boxFacets(req), true
 	default:
 		f.observe(method, req)
 	}

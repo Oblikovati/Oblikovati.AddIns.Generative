@@ -11,6 +11,7 @@ import (
 	"oblikovati.org/generative/generative/cost"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/preview"
+	"oblikovati.org/generative/generative/voxel"
 )
 
 // CheckpointCount is the number of selectable designs per outcome.
@@ -83,6 +84,10 @@ type Checkpoint struct {
 	Tier      Tier
 	Surface   preview.Mesh // for display, with one vertex per cell
 	Fields    SurfaceFields
+	// Design and Level are the input of "Design from Outcome": the density of every cell, and
+	// the density at the surface.
+	Design *voxel.DesignSnapshot
+	Level  float64
 }
 
 // Outcome is one material and manufacturing method of the study matrix.

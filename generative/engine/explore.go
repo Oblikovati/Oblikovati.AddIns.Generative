@@ -12,6 +12,7 @@ import (
 	"oblikovati.org/generative/generative/outcome"
 	"oblikovati.org/generative/generative/space"
 	"oblikovati.org/generative/generative/ui"
+	"oblikovati.org/generative/generative/voxel"
 )
 
 // exploreSession is the state of the Explore workspace for the last generated study (#17).
@@ -23,11 +24,13 @@ type exploreSession struct {
 	tiers  map[string]outcome.Tier   // tier of each thumbnail
 	states map[string]outcome.Status // last state in the log
 	drawn  string                    // identifies the designs in the viewport
+	meshes []*voxel.WeldedMesh       // study bodies at the start of the computation
+	export *designJob                // waits for the path from the file dialog
 }
 
 func (s *exploreSession) begin(st *model.Study) {
 	s.view = ui.NewExploreView()
-	s.study, s.drawn = st, ""
+	s.study, s.drawn, s.meshes, s.export = st, "", nil, nil
 	s.thumbs, s.tiers, s.states = map[string]outcome.Thumbnail{}, map[string]outcome.Tier{}, map[string]outcome.Status{}
 }
 
