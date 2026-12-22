@@ -32,7 +32,7 @@ func (e *Engine) executeOutcomeCommand(cmdID string) error {
 	case ui.CmdReport:
 		return e.askReportPath()
 	default:
-		return fmt.Errorf("generative: unknown command %q (expected registered generative.* command)", cmdID)
+		return e.executeDesignCommand(cmdID)
 	}
 }
 
@@ -52,6 +52,7 @@ func (e *Engine) generate() error {
 		return err
 	}
 	e.explore.begin(st)
+	e.explore.meshes = meshes
 	e.announceStart(st)
 	e.logIfErr("sync workbench", e.syncWorkbench())
 	return e.openExplore()

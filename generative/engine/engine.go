@@ -96,6 +96,8 @@ type Engine struct {
 	catalog  []study.CatalogEntry
 	document documentLink
 	explore  exploreSession
+	// designing is true while a goroutine builds geometry for one designJob.
+	designing bool
 }
 
 // OutcomeQueue computes the study matrix in the background.

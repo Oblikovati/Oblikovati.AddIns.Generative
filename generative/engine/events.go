@@ -60,7 +60,7 @@ func (e *Engine) dispatchInteractiveEvent(evType string, raw []byte) bool {
 	case wire.EventTaskPanelClosed:
 		e.onTaskPanelClosed(raw)
 	case wire.EventFileDialogChosen:
-		e.onReportPathChosen(raw)
+		e.onFileChosen(raw)
 	default:
 		return false
 	}

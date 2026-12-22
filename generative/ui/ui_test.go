@@ -41,8 +41,8 @@ func TestRegisterWorkbenchContract(t *testing.T) {
 	if err := ui.RegisterWorkbench(client.New(host)); err != nil {
 		t.Fatalf("RegisterWorkbench failed: %v", err)
 	}
-	if len(host.calls) != 21 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
-		t.Fatalf("expected 1 env + 20 commands, got %d calls: %v", len(host.calls), host.calls)
+	if len(host.calls) != 24 || host.calls[0] != wire.MethodUIRegisterParallelEnvironment {
+		t.Fatalf("expected 1 env + 23 commands, got %d calls: %v", len(host.calls), host.calls)
 	}
 	if err := ui.RegisterWorkbench(client.New(&fakeUIHost{failOn: wire.MethodUIRegisterParallelEnvironment})); err == nil {
 		t.Fatal("expected error on env failure")
