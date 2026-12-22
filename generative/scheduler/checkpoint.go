@@ -51,26 +51,31 @@ type design struct {
 // evaluateCheckpoint solves the load cases with the material of the outcome, and derives
 // the surface, the surface fields, the cost, and the metrics.
 func evaluateCheckpoint(d *domain, cfg opt.OptimizeConfig, spec model.ManufacturingSpec, mat model.MaterialCandidate, from design) (outcome.Checkpoint, error) {
-	var cp outcome.Checkpoint
-	cases, err := d.casesFor(mat)
+	res, err := analyze(d, cfg, mat, from.rho)
 	if err != nil {
-		return cp, err
+		return outcome.Checkpoint{}, err
 	}
-	cfg.Solve.Tol = resultTol
-	res, err := opt.AnalyzeDesign(d.grid, cases, from.rho, cfg)
-	if err != nil {
-		return cp, err
-	}
-	cp = outcome.Checkpoint{Step: from.log.Step, VolFrac: res.Log.VolFrac, Tier: from.tier}
-	cp.Surface = preview.SurfaceOfDensity(d.grid, from.rho, volumeMatchingIso(from.rho))
+	cp := outcome.Checkpoint{Step: from.log.Step, VolFrac: res.Log.VolFrac, Tier: from.tier}
+	surface := preview.SurfaceOfDensity(d.grid, from.rho, volumeMatchingIso(from.rho))
+	cp.Surface = preview.WeldCells(surface, d.grid.OriginMM, d.grid.PitchMM)
 	if cp.Fields, err = outcome.ProjectFields(d.grid, from.rho, res, cp.Surface); err != nil {
 		return cp, err
 	}
 	obj := d.problem.Study.Objective
 	cp.LimitsMet = res.LimitsMet && meetsLimit(from.log.MinModalHz, obj.MinModalHz) && meetsLimit(from.log.MinBucklingFactor, obj.MinBucklingFactor)
 	cp.Metrics = metricsOf(res.Log, from.log, mat)
-	cp.Metrics.Cost, err = cost.EstimatePart(cp.Surface, spec, mat, d.problem.Study.EffectiveCostRates())
+	cp.Metrics.Cost, err = cost.EstimatePart(surface, spec, mat, d.problem.Study.EffectiveCostRates())
 	return cp, err
+}
+
+// analyze uses a tighter residual than the optimizer, because the user sees these numbers.
+func analyze(d *domain, cfg opt.OptimizeConfig, mat model.MaterialCandidate, rho []float64) (*opt.DesignAnalysis, error) {
+	cases, err := d.casesFor(mat)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Solve.Tol = resultTol
+	return opt.AnalyzeDesign(d.grid, cases, rho, cfg)
 }
 
 // meetsLimit accepts the same 1 percent excess as the optimizer.

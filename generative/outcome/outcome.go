@@ -80,7 +80,7 @@ type Checkpoint struct {
 	Metrics   Metrics
 	LimitsMet bool
 	Tier      Tier
-	Surface   preview.Mesh
+	Surface   preview.Mesh // for display, with one vertex per cell
 	Fields    SurfaceFields
 }
 
