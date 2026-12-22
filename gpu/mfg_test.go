@@ -204,6 +204,9 @@ func TestGPULengthScaleStageMatchesCPUReference(t *testing.T) {
 		t.Fatalf("Backward: %v", err)
 	}
 	assertRelativeError(t, "length-scale gradient", gotGrad, wantGrad, 1e-3)
+	if err := stage.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 	if _, err := dev.NewLengthScaleStage(grid, 0, nil); err == nil {
 		t.Fatal("accepted thickness 0 (expected an error)")
 	}

@@ -33,3 +33,11 @@ func TestDualStepImprovesUsesGradientBelowRoundingError(t *testing.T) {
 		t.Fatal("step with larger gradient or lower value accepted (expected rejection)")
 	}
 }
+
+// Rounding can make the reduced Hessian indefinite, and Newton then points downhill.
+func TestDualStepFallsBackToGradientWhenNewtonDescends(t *testing.T) {
+	dir := computeProjectedNewtonStep([]float64{1, 0}, []float64{2, -3}, []float64{-1, 0, 0, 1})
+	if dir[0] != 2 || dir[1] != 0 {
+		t.Fatalf("step %v (expected the gradient 2 for the free multiplier and 0 for the locked one)", dir)
+	}
+}

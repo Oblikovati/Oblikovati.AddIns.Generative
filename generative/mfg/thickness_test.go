@@ -16,6 +16,9 @@ func thicknessOf(t *testing.T, limit *mfg.MaxThicknessLimit, rho []float64) (flo
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
+	if n := limit.Count(2); n != len(batch.Values) || n != len(batch.Gradients) {
+		t.Fatalf("Count = %d with %d values and %d gradients (expected equal numbers)", n, len(batch.Values), len(batch.Gradients))
+	}
 	return batch.Values[0], batch.Gradients[0]
 }
 
