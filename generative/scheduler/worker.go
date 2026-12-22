@@ -161,7 +161,8 @@ func (c *Cascade) failLocked(j *job, err error) {
 func (c *Cascade) completeLocked(j *job) {
 	j.task.close()
 	j.task = nil
-	j.out.Checkpoints, j.out.Tier, j.out.Status = j.result, j.goal, outcome.StatusDone
+	j.out.Checkpoints, j.out.Tier, j.out.Status = j.result, j.result[len(j.result)-1].Tier, outcome.StatusDone
+	j.refined = j.goal == outcome.TierFine
 	j.out.Progress, j.out.Phase, j.out.Message = 1, "", j.message
 	if j.newPath != nil {
 		j.path, j.newPath = j.newPath, nil

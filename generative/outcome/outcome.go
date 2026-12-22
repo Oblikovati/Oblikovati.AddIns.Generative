@@ -79,6 +79,7 @@ type Checkpoint struct {
 	VolFrac   float64
 	Metrics   Metrics
 	LimitsMet bool
+	Broken    bool // no solid material connects a load to a support; LimitsMet is false then
 	Tier      Tier
 	Surface   preview.Mesh // for display, with one vertex per cell
 	Fields    SurfaceFields
