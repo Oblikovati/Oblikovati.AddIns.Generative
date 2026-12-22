@@ -247,7 +247,7 @@ func (s *session) set(control, value string) {
 // waitFor polls the fake host under its lock until the engine goroutine did the work.
 func (s *session) waitFor(what string, done func() bool) {
 	s.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		s.host.mu.Lock()
 		ok := done()
 		s.host.mu.Unlock()

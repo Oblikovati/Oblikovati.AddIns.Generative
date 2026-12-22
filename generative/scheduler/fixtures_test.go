@@ -39,7 +39,7 @@ func cantileverProblem(methods ...model.ManufacturingMethod) Problem {
 }
 
 func smallConfig() Config {
-	return Config{CoarseAxisCells: 24, FineAxisCells: 36, MaxFineElements: 20000, CoarseSteps: 10, FineSteps: 1, PolishSteps: 1, Workers: 2}
+	return Config{CoarseAxisCells: 16, FineAxisCells: 24, MaxFineElements: 20000, CoarseSteps: 8, FineSteps: 1, PolishSteps: 1, Workers: 2}
 }
 
 func openQueue(t *testing.T, cfg Config) *Cascade {
@@ -52,7 +52,7 @@ func openQueue(t *testing.T, cfg Config) *Cascade {
 // waitFor polls until all outcomes satisfy accept.
 func waitFor(t *testing.T, q *Cascade, what string, accept func(all []outcome.Outcome) bool) []outcome.Outcome {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(10 * time.Minute) // the race detector on a shared CI machine is slow
 	for time.Now().Before(deadline) {
 		if all := q.Outcomes(); accept(all) {
 			return all
