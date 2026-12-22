@@ -10,6 +10,7 @@ import (
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/model"
+	"oblikovati.org/generative/generative/outcome"
 )
 
 // NodeKind classifies typed Study BrowserPane node identifiers.
@@ -28,6 +29,8 @@ const (
 	NodeManufacturing NodeKind = "mfg"
 	// NodeMaterial identifies a Candidate Material node.
 	NodeMaterial NodeKind = "mat"
+	// NodeOutcome identifies one generated outcome.
+	NodeOutcome NodeKind = "out"
 )
 
 // NodeRef is a parsed typed BrowserPane node address.
@@ -64,8 +67,8 @@ func ParseNodeRef(raw string) (NodeRef, bool) {
 
 // RefreshStudyBrowser updates the Left-dock Study BrowserPane tree from a StudySet.
 //
-//	err := ui.RefreshStudyBrowser(cli, studySet)
-func RefreshStudyBrowser(c *client.Client, set *model.StudySet) error {
+//	err := ui.RefreshStudyBrowser(cli, studySet, outcomes)
+func RefreshStudyBrowser(c *client.Client, set *model.StudySet, outcomes []outcome.Outcome) error {
 	if c == nil {
 		return fmt.Errorf("ui: RefreshStudyBrowser got nil client (expected non-nil *client.Client)")
 	}
@@ -74,13 +77,13 @@ func RefreshStudyBrowser(c *client.Client, set *model.StudySet) error {
 	}
 	nodes := make([]wire.BrowserNodeSpec, 0, len(set.Studies))
 	for _, st := range set.Studies {
-		nodes = append(nodes, buildStudyNode(st, st.ID == set.ActiveStudyID))
+		nodes = append(nodes, buildStudyNode(st, st.ID == set.ActiveStudyID, outcomes))
 	}
 	_, err := c.Browser().SetPane(wire.BrowserPaneSpec{ID: BrowserPaneID, Title: "Generative Studies", Nodes: nodes})
 	return err
 }
 
-func buildStudyNode(st *model.Study, active bool) wire.BrowserNodeSpec {
+func buildStudyNode(st *model.Study, active bool, outcomes []outcome.Outcome) wire.BrowserNodeSpec {
 	status := types.BrowserStatusNone
 	if active {
 		status = types.BrowserStatusActive
@@ -97,9 +100,19 @@ func buildStudyNode(st *model.Study, active bool) wire.BrowserNodeSpec {
 			{ID: "obj:" + st.ID, Label: fmt.Sprintf("Objectives & Limits (SF %.2g)", st.Objective.SafetyFactor), IconSVG: glyphSmall},
 			buildManufacturingNode(st),
 			buildMaterialsNode(st),
-			{ID: "outcomes:" + st.ID, Label: "Outcomes (0)", IconSVG: glyphSmall},
+			buildOutcomesNode(st.ID, outcomes),
 		},
 	}
+}
+
+func buildOutcomesNode(studyID string, outcomes []outcome.Outcome) wire.BrowserNodeSpec {
+	var children []wire.BrowserNodeSpec
+	for _, o := range outcomes {
+		if o.StudyID == studyID {
+			children = append(children, wire.BrowserNodeSpec{ID: FormatNodeRef(NodeOutcome, studyID, o.ID), Label: fmt.Sprintf("%s (%s)", o.Name(), statusText(o)), IconSVG: glyphSmall})
+		}
+	}
+	return wire.BrowserNodeSpec{ID: "outcomes:" + studyID, Label: fmt.Sprintf("Outcomes (%d)", len(children)), IconSVG: glyphSmall, Children: children}
 }
 
 func buildDesignSpaceNode(st *model.Study) wire.BrowserNodeSpec {

@@ -3,14 +3,17 @@
 package gpu_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/outcome"
 	"oblikovati.org/generative/generative/scheduler"
 	"oblikovati.org/generative/generative/solver"
+	"oblikovati.org/generative/generative/ui"
 	"oblikovati.org/generative/generative/voxel"
 )
 
@@ -100,6 +103,35 @@ func TestCascadeFillsTheMatrixAndPromotesTheBest(t *testing.T) {
 	}
 	if promoted != cfg.AutoPromote {
 		t.Fatalf("%d fine outcomes (expected %d)", promoted, cfg.AutoPromote)
+	}
+	checkClickTime(t, fine)
+}
+
+// silentHost accepts every call, so that the test measures only the work of the add-in.
+type silentHost struct{}
+
+func (silentHost) Call(string, []byte) ([]byte, error) { return []byte(`{"ok":true}`), nil }
+
+// checkClickTime selects every outcome with real meshes. The metrics and the surface must
+// follow a click in less than 50 ms (#17).
+func checkClickTime(t *testing.T, all []outcome.Outcome) {
+	t.Helper()
+	cli, view, st := client.New(silentHost{}), ui.NewExploreView(), sweepProblem().Study
+	for _, o := range all {
+		start := time.Now()
+		view.Select(o.ID, all)
+		if err := errors.Join(ui.PatchOutcomeDock(cli, view, all, st), ui.PatchExploreDock(cli, view, all)); err != nil {
+			t.Fatal(err)
+		}
+		panels := time.Since(start)
+		if err := ui.ShowSurfaces(cli, view.Scene(all, st)); err != nil {
+			t.Fatal(err)
+		}
+		total := time.Since(start)
+		t.Logf("%s, tier %d, %d triangles: panels %v, with surface %v", o.Name(), o.Tier, len(o.Final().Surface.Indices)/3, panels, total)
+		if total > 50*time.Millisecond {
+			t.Errorf("%s: a click takes %v (expected < 50 ms)", o.Name(), total)
+		}
 	}
 }
 

@@ -40,6 +40,30 @@ func ParetoFront(all []Outcome) []string {
 	return out
 }
 
+// TradeOff returns the outcomes on the front of two metrics, sorted by x from the best value.
+// The scatter plot connects them. Outcomes that miss a limit are not candidates.
+//
+//	line := outcome.TradeOff(all, outcome.AxisMass, outcome.AxisCost)
+func TradeOff(all []Outcome, x, y Axis) []Outcome {
+	var candidates []Outcome
+	for _, o := range all {
+		if cp := o.Final(); cp != nil && cp.LimitsMet {
+			candidates = append(candidates, o)
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b Outcome) int {
+		return cmp.Or(cmp.Compare(rankValue(a, x), rankValue(b, x)), cmp.Compare(rankValue(a, y), rankValue(b, y)))
+	})
+	var front []Outcome
+	best := math.MaxFloat64
+	for _, o := range candidates {
+		if r := rankValue(o, y); r < best && rankValue(o, x) < math.MaxFloat64 {
+			front, best = append(front, o), r
+		}
+	}
+	return front
+}
+
 func goalVector(m Metrics) []float64 {
 	v := make([]float64, len(frontAxes))
 	for i, a := range frontAxes {

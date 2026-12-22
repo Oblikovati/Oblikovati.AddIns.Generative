@@ -7,7 +7,9 @@
 package space
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/types"
@@ -91,6 +93,43 @@ func RefreshRoleOverlays(c *client.Client, study *model.Study) error {
 	for _, b := range study.DesignSpace.Bodies {
 		if err := setRoleOverlayGraphic(c, "generative.role."+b.BodyID, b.BodyID, model.StyleForRole(b.Role)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// ShowRoleOverlays draws the overlays of the roles in visible and removes all others. It also
+// hides the source bodies, which would cover a generated outcome after a document reload.
+//
+//	err := space.ShowRoleOverlays(cli, study, map[model.BodyRole]bool{model.RolePreserve: true})
+func ShowRoleOverlays(c *client.Client, study *model.Study, visible map[model.BodyRole]bool) error {
+	if c == nil || study == nil {
+		return fmt.Errorf("space: ShowRoleOverlays got client=%v study=%v (expected both non-nil)", c != nil, study != nil)
+	}
+	var failed []error
+	for _, b := range study.DesignSpace.Bodies {
+		overlayID := "generative.role." + b.BodyID
+		if visible[b.Role] {
+			failed = append(failed, setRoleOverlayGraphic(c, overlayID, b.BodyID, model.StyleForRole(b.Role)))
+			continue
+		}
+		_ = c.Graphics().Delete(overlayID) // an overlay that is already absent is the goal
+	}
+	return errors.Join(append(failed, hideSourceBodies(c, study))...)
+}
+
+func hideSourceBodies(c *client.Client, study *model.Study) error {
+	list, err := c.Body().List()
+	if err != nil {
+		return fmt.Errorf("space: list bodies to hide: %w", err)
+	}
+	for i, body := range list.Bodies {
+		assigned := slices.ContainsFunc(study.DesignSpace.Bodies, func(b model.BodyAssignment) bool { return b.BodyID == body.Key })
+		if !assigned || !body.Visible {
+			continue
+		}
+		if _, err := c.Body().SetVisible(i, false); err != nil {
+			return fmt.Errorf("space: hide source body %q: %w", body.Name, err)
 		}
 	}
 	return nil
