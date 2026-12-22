@@ -10,12 +10,14 @@ import (
 	"oblikovati.org/generative/generative/voxel"
 )
 
-// EigenKernel applies K, the mass or geometric-stiffness operator, and one MGCG V-cycle
-// on the Vulkan device. The hierarchy stays in device memory for the whole eigenvalue
-// iteration; only the block vectors cross the bus, because the small dense
-// Rayleigh-Ritz problem needs float64 dot products on the host (#12).
+// EigenKernel applies the mass or geometric-stiffness operator and one MGCG V-cycle on
+// the Vulkan device. K x stays in float64 on the host: for a smooth mode its element
+// forces nearly cancel, so the float32 product loses the digits that the residual
+// A x - theta K x needs, and LOBPCG stalls on slender struts (#12). The dense
+// Rayleigh-Ritz problem also needs float64 dot products on the host.
 type EigenKernel struct {
 	dev     *Device
+	host    *cpu.EigenKernel
 	pipes   solverPipelines
 	nodal   PipelineHandle
 	levels  []*gpuLevelBuffers
@@ -37,10 +39,11 @@ func (d *Device) NewEigenKernel(grid *voxel.BrickGrid, k0 cpu.Stiffness24, unitM
 	if err != nil {
 		return nil, err
 	}
-	if _, err := cpu.NewEigenKernel(ops, basis, field, cfg); err != nil {
-		return nil, err // shared validation of the field layout
+	host, err := cpu.NewEigenKernel(ops, basis, field, cfg)
+	if err != nil {
+		return nil, err
 	}
-	k := &EigenKernel{dev: d, field: field, cfg: cfg}
+	k := &EigenKernel{dev: d, host: host, field: field, cfg: cfg}
 	if err := k.open(ops, basis); err != nil {
 		_ = k.Close()
 		return nil, err
@@ -87,13 +90,11 @@ func (k *EigenKernel) Dim() int { return 3 * k.levels[0].numNodes }
 //	kernel.Project(v)
 func (k *EigenKernel) Project(v []float64) { k.levels[0].cpuOp.ApplyProjections(v) }
 
-// ApplyStiffness computes y = K x.
+// ApplyStiffness computes y = K x in float64 on the host.
 //
 //	err := kernel.ApplyStiffness(x, y)
 func (k *EigenKernel) ApplyStiffness(x, y []float64) error {
-	return k.roundTrip(x, y, func() error {
-		return k.dev.gpuMatVec(k.pipes, k.levels[0], k.bufs.in, k.bufs.out)
-	})
+	return k.host.ApplyStiffness(x, y)
 }
 
 // ApplyNodal computes y = A x for the mass or geometric-stiffness field.

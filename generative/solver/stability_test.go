@@ -25,16 +25,8 @@ const (
 // static solution that buckling needs.
 func strutState(t *testing.T, length, width, pitch float64, force types.Vector, magnitude float64, rho func(i int) float64) opt.ConstraintState {
 	t.Helper()
-	return centralPadStrutState(t, length, width, width, pitch, force, magnitude, rho)
-}
-
-// centralPadStrutState loads and clamps the strut only through centred square pads of
-// edge pad.
-func centralPadStrutState(t *testing.T, length, width, pad, pitch float64, force types.Vector, magnitude float64, rho func(i int) float64) opt.ConstraintState {
-	t.Helper()
-	lo, hi := 0.5*(width-pad), 0.5*(width+pad)
-	root := voxel.BuildBoxMesh("ROOT", model.RolePreserve, [3]float64{0, lo, lo}, [3]float64{pitch, hi, hi})
-	tip := voxel.BuildBoxMesh("TIP", model.RolePreserve, [3]float64{length - pitch, lo, lo}, [3]float64{length, hi, hi})
+	root := voxel.BuildBoxMesh("ROOT", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{pitch, width, width})
+	tip := voxel.BuildBoxMesh("TIP", model.RolePreserve, [3]float64{length - pitch, 0, 0}, [3]float64{length, width, width})
 	seed := voxel.BuildBoxMesh("SEED", model.RoleStartingShape, [3]float64{0, 0, 0}, [3]float64{length, width, width})
 	grid, err := voxel.BuildBrickGridCPU(voxel.DomainInput{Meshes: []*voxel.WeldedMesh{root, tip, seed}, PitchMM: pitch, ExactEnvelope: true})
 	if err != nil {
