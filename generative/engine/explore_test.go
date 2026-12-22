@@ -60,6 +60,7 @@ func (q *fakeQueue) Pause(id string) error   { return q.record("pause", id) }
 func (q *fakeQueue) Resume(id string) error  { return q.record("resume", id) }
 func (q *fakeQueue) Cancel(id string) error  { return q.record("cancel", id) }
 func (q *fakeQueue) CancelAll()              { _ = q.record("cancelAll", "") }
+func (q *fakeQueue) Clear()                  { _ = q.record("clear", "") }
 func (q *fakeQueue) Promote(id string) error { return q.record("promote", id) }
 func (q *fakeQueue) Close()                  { q.closed = true }
 
@@ -80,7 +81,8 @@ func (q *fakeQueue) has(request string) bool {
 // fakeDocumentHost has one document with a study, two bodies, and a material library.
 type fakeDocumentHost struct {
 	fakeHostCaller
-	study    *model.StudySet
+	document uint64 // active document, 0 for none
+	stored   map[uint64]string
 	controls map[string]wire.PanelControlSpec
 	docks    map[string]bool
 	graphics map[string]int // nodes per group
@@ -98,8 +100,12 @@ func newFakeDocumentHost() *fakeDocumentHost {
 	for i := range st.LoadCases {
 		st.LoadCases[i].Constraints, st.LoadCases[i].Loads = []model.StructuralConstraint{locked}, []model.StructuralLoad{pull}
 	}
+	raw, err := model.MarshalStudySet(&model.StudySet{ActiveStudyID: st.ID, Studies: []*model.Study{st}, NextSeq: 1})
+	if err != nil {
+		panic(err)
+	}
 	return &fakeDocumentHost{
-		study:    &model.StudySet{SchemaVersion: model.SchemaVersion, ActiveStudyID: st.ID, Studies: []*model.Study{st}, NextSeq: 1},
+		document: 7, stored: map[uint64]string{7: string(raw)},
 		controls: map[string]wire.PanelControlSpec{}, docks: map[string]bool{}, graphics: map[string]int{}, hidden: map[int]bool{},
 	}
 }
@@ -116,12 +122,14 @@ func (f *fakeDocumentHost) Call(method string, req []byte) ([]byte, error) {
 
 func (f *fakeDocumentHost) reply(method string, req []byte) (any, bool) {
 	switch method {
+	case wire.MethodDocumentsList:
+		return wire.ListDocumentsResult{Documents: []wire.DocumentInfo{{ID: 6}, {ID: f.document, Active: f.document != 0}}}, true
 	case wire.MethodAttributesGet:
-		raw, err := model.MarshalStudySet(f.study)
-		if err != nil {
-			panic(err)
-		}
-		return wire.AttributeResult{Found: true, Attribute: wire.AttributeInfo{Value: types.StringVariant(string(raw))}}, true
+		raw, found := f.stored[parse[wire.GetAttributeArgs](req).Document]
+		return wire.AttributeResult{Found: found, Attribute: wire.AttributeInfo{Value: types.StringVariant(raw)}}, true
+	case wire.MethodAttributesSet:
+		args := parse[wire.SetAttributeArgs](req)
+		f.stored[args.Document], _ = args.Value.Str()
 	case wire.MethodBodyList:
 		return wire.BodyListResult{Bodies: []wire.BodyInfo{
 			{Key: "B1", Name: "Boss", FaceKeys: []string{"F1", "F2"}, Visible: !f.hidden[0]}, {Key: "B2", Name: "Bolt", Visible: !f.hidden[1]},

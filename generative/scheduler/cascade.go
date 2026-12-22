@@ -26,6 +26,7 @@ type job struct {
 	out     outcome.Outcome
 	goal    outcome.Tier // tier that the current or next task computes
 	request request
+	refined bool  // the fine tier ended, also when it did not improve the design
 	task    *task // kept while the job is paused
 
 	path        *trajectory // published under the lock when the coarse tier is done
@@ -169,13 +170,24 @@ func (c *Cascade) CancelAll() {
 	c.deps.Notify()
 }
 
+// Clear stops all outcomes and removes them.
+//
+//	queue.Clear()
+func (c *Cascade) Clear() {
+	c.mu.Lock()
+	c.cancelAllLocked()
+	c.jobs = nil
+	c.mu.Unlock()
+	c.deps.Notify()
+}
+
 // Promote queues the fine tier of an outcome with a coarse result. It does nothing when
-// the fine tier is already present or requested.
+// the fine tier is requested or complete.
 //
 //	err := queue.Promote("OUT_3")
 func (c *Cascade) Promote(id string) error {
 	return c.control(id, func(j *job) error {
-		if j.goal == outcome.TierFine && (j.out.Tier == outcome.TierFine || j.out.Status.Active()) {
+		if j.refined || j.goal == outcome.TierFine && j.out.Status.Active() {
 			return nil
 		}
 		if j.path == nil || j.out.Status.Active() {

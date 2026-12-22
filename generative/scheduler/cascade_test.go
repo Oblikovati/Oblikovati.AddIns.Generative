@@ -125,6 +125,10 @@ func TestCancelStopsWorkAndRejectsInvalidRequests(t *testing.T) {
 	if err := q.Pause("OUT_1"); err == nil {
 		t.Fatal("paused a cancelled outcome (expected an error)")
 	}
+	q.Clear()
+	if n := len(q.Outcomes()); n != 0 {
+		t.Fatalf("%d outcomes after Clear (expected 0)", n)
+	}
 }
 
 func TestInvalidDirectionFailsOneOutcomeOnly(t *testing.T) {

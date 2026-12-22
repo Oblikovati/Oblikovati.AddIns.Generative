@@ -44,6 +44,8 @@ func (e *Engine) dispatchWorkbenchEvent(evType string, raw []byte) {
 		e.onBrowserNode(raw)
 	case wire.EventThemeChanged:
 		e.onThemeChanged(raw)
+	case wire.EventDocumentActivated, wire.EventDocumentClosed:
+		e.adoptDocument()
 	}
 }
 

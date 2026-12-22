@@ -93,8 +93,9 @@ type Engine struct {
 	queue   OutcomeQueue
 	refresh *coalescer
 	// The engine goroutine is the only user of the fields below, so they need no lock.
-	catalog []study.CatalogEntry
-	explore exploreSession
+	catalog  []study.CatalogEntry
+	document documentLink
+	explore  exploreSession
 }
 
 // OutcomeQueue computes the study matrix in the background.
@@ -105,6 +106,7 @@ type OutcomeQueue interface {
 	Resume(id string) error
 	Cancel(id string) error
 	CancelAll()
+	Clear()
 	Promote(id string) error
 	Close()
 }
@@ -191,7 +193,7 @@ func (e *Engine) Start() error {
 	if err := ui.RegisterWorkbench(e.client); err != nil {
 		return err
 	}
-	e.restoreFromDocument()
+	e.box.post(e.adoptDocument)
 	return nil
 }
 
@@ -243,34 +245,6 @@ func (e *Engine) runEventLoop() {
 	}
 }
 
-func (e *Engine) restoreFromDocument() {
-	loaded, err := model.LoadStudySet(e.client, 0)
-	if err != nil {
-		e.logger.Warn("generative: load document studies failed", "err", err)
-		return
-	}
-	if loaded == nil {
-		return
-	}
-	if stale, err := model.RebindReferences(e.client, loaded); err != nil {
-		e.logger.Warn("generative: rebind references failed", "err", err)
-	} else if stale > 0 {
-		e.logger.Info("generative: flagged stale study references", "staleCount", stale)
-	}
-	e.mu.Lock()
-	e.studies = loaded
-	e.mu.Unlock()
-}
-
-func (e *Engine) persistStudies() {
-	e.mu.Lock()
-	set := e.studies
-	e.mu.Unlock()
-	if err := model.SaveStudySet(e.client, 0, set); err != nil {
-		e.logger.Warn("generative: auto-save studies failed", "err", err)
-	}
-}
-
 func (e *Engine) syncWorkbench() error {
 	e.mu.Lock()
 	inEnv, showInsp, showMon := e.inEnv, e.inspectorVisible, e.monitorVisible
@@ -310,6 +284,8 @@ func (e *Engine) enterEnvironment(entering bool) error {
 	}
 	e.mu.Unlock()
 	if entering {
+		e.adoptDocument()
+		e.rebindReferences()
 		e.loadCatalog()
 		return e.syncWorkbench()
 	}
