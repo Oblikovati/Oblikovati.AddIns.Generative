@@ -14,6 +14,9 @@ import (
 // solidDensity separates material from void when element stress is averaged to nodes.
 const solidDensity = 0.5
 
+// weightMargin is the smallest share of a node in the interpolation of a vertex.
+const weightMargin = 1e-6 // tol: dimensionless weight
+
 // SurfaceFields holds one value per surface vertex. Stress and displacement have one row
 // per load case. Role is 1 on Preserve geometry and 0 on generated material.
 type SurfaceFields struct {
@@ -107,7 +110,9 @@ func (s *nodeSampler) locate(grid *voxel.BrickGrid, surface preview.Mesh) {
 		for d := range 3 {
 			x := (surface.CoordsCM[3*v+d]*voxel.CMToMM - grid.OriginMM[d]) / grid.PitchMM
 			base[d] = int(math.Floor(x + 1e-9)) // tol: lattice units, far below one cell
-			frac[d] = min(max(x-float64(base[d]), 0), 1)
+			// the margin keeps every solid node of the cell as a fallback for a vertex that
+			// lies exactly on a void node
+			frac[d] = min(max(x-float64(base[d]), weightMargin), 1-weightMargin)
 		}
 		s.verts[v] = s.weigh(index, base, frac)
 	}
@@ -117,14 +122,7 @@ func (s *nodeSampler) weigh(index *nodeIndex, base [3]int, frac [3]float64) vert
 	var vw vertexWeights
 	var sum float32
 	for c := range 8 {
-		w, at := 1.0, base
-		for d := range 3 {
-			bit := (c >> d) & 1
-			at[d] += bit
-			// the floor keeps every solid node of the cell as a fallback for a vertex that
-			// lies exactly on a void node
-			w *= max(float64(bit)*frac[d]+float64(1-bit)*(1-frac[d]), 1e-6)
-		}
+		at, w := voxel.TrilinearCorner(c, base, frac)
 		n := index.at(at)
 		if n < 0 || s.touched[n] == 0 {
 			continue

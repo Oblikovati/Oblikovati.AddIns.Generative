@@ -81,7 +81,7 @@ type Filter struct {
 //
 //	if filter.Accepts(o) { ... }
 func (f Filter) Accepts(o Outcome) bool {
-	if (f.Method != "" && o.Spec.Method != f.Method) || (f.MaterialID != "" && o.Material.ID != f.MaterialID) || (f.Tier != 0 && o.Tier != f.Tier) {
+	if !f.acceptsKind(o) {
 		return false
 	}
 	if f.MaxMassKg <= 0 && f.MinSafetyFactor <= 0 {
@@ -92,6 +92,10 @@ func (f Filter) Accepts(o Outcome) bool {
 		return false
 	}
 	return (f.MaxMassKg <= 0 || cp.Metrics.MassKg <= f.MaxMassKg) && cp.Metrics.MinSafetyFactor >= f.MinSafetyFactor
+}
+
+func (f Filter) acceptsKind(o Outcome) bool {
+	return (f.Method == "" || o.Spec.Method == f.Method) && (f.MaterialID == "" || o.Material.ID == f.MaterialID) && (f.Tier == 0 || o.Tier == f.Tier)
 }
 
 // Select returns the accepted outcomes, sorted by axis with the best value first.

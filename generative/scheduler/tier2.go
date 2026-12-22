@@ -3,7 +3,9 @@
 package scheduler
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 
 	"oblikovati.org/generative/generative/opt"
 	"oblikovati.org/generative/generative/outcome"
@@ -98,13 +100,7 @@ func (r *fineRun) finish() error {
 	log := r.density.Final
 	sharp := design{log: log, rho: r.density.PhysicalRho, tier: outcome.TierFine}
 	smooth := design{log: log, rho: r.refiner.Result().VolumeFraction, tier: outcome.TierFine}
-	raw, err := evaluateCheckpoint(r.domain, r.cfg, r.job.out.Spec, r.job.out.Material, sharp)
-	if err != nil {
-		return err
-	}
-	cutCells := r.cfg
-	cutCells.Penalty = 1 // a cut cell is partly full, not made of a weak material
-	polished, err := evaluateCheckpoint(r.domain, cutCells, r.job.out.Spec, r.job.out.Material, smooth)
+	raw, polished, err := r.evaluateBoth(sharp, smooth)
 	if err != nil {
 		return err
 	}
@@ -112,15 +108,27 @@ func (r *fineRun) finish() error {
 	if err != nil {
 		return err
 	}
-	if r.job.message = reason; reason != "" {
+	if reason != "" {
 		polished = raw
 	}
-	if remark := limitRemark(polished); remark != "" {
-		r.job.message = remark
-	}
-	coarse := r.job.out.Checkpoints
-	r.job.result = append(append([]outcome.Checkpoint(nil), coarse[:len(coarse)-1]...), polished)
+	r.publish(polished, cmp.Or(limitRemark(polished), reason))
 	return nil
+}
+
+func (r *fineRun) evaluateBoth(sharp, smooth design) (raw, polished outcome.Checkpoint, err error) {
+	if raw, err = evaluateCheckpoint(r.domain, r.cfg, r.job.out.Spec, r.job.out.Material, sharp); err != nil {
+		return raw, polished, err
+	}
+	cutCells := r.cfg
+	cutCells.Penalty = 1 // a cut cell is partly full, not made of a weak material
+	polished, err = evaluateCheckpoint(r.domain, cutCells, r.job.out.Spec, r.job.out.Material, smooth)
+	return raw, polished, err
+}
+
+// publish replaces the last checkpoint; the heavier designs of Tier 1 stay selectable.
+func (r *fineRun) publish(final outcome.Checkpoint, message string) {
+	coarse := r.job.out.Checkpoints
+	r.job.result, r.job.message = append(slices.Clone(coarse[:len(coarse)-1]), final), message
 }
 
 // rejectPolish explains why the smooth boundary cannot replace the density boundary, or

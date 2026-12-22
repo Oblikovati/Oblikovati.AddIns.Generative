@@ -45,14 +45,14 @@ func EstimatePart(mesh preview.Mesh, spec model.ManufacturingSpec, mat model.Mat
 		return Estimate{}, fmt.Errorf("cost: %d mesh indices and batch quantity %d (expected a mesh and quantity >= 1)", len(mesh.Indices), rates.BatchQuantity)
 	}
 	spec = spec.WithDefaults()
-	axis, sign := 2, 1
-	if spec.Method != model.MethodMilling { // milling cost does not depend on one axis
-		var err error
-		if axis, sign, err = spec.PrincipalAxis(); err != nil {
-			return Estimate{}, err
-		}
+	axis, sign, err := costAxis(spec)
+	if err != nil {
+		return Estimate{}, err
 	}
-	shape := Measure(mesh, axis, sign, spec.OverhangDeg)
+	return estimateShape(Measure(mesh, axis, sign, spec.OverhangDeg), axis, spec, mat, rates)
+}
+
+func estimateShape(shape Shape, axis int, spec model.ManufacturingSpec, mat model.MaterialCandidate, rates model.CostRates) (Estimate, error) {
 	switch spec.Method {
 	case model.MethodUnrestricted, model.MethodAdditive:
 		return additive(shape, axis, mat, rates), nil
@@ -64,6 +64,14 @@ func EstimatePart(mesh preview.Mesh, spec model.ManufacturingSpec, mat model.Mat
 		return casting(shape, axis, spec.DraftAngleDeg, mat, rates), nil
 	}
 	return Estimate{}, fmt.Errorf("cost: no cost model for method %q (expected one of %v)", spec.Method, model.AllMethods())
+}
+
+// costAxis returns the build, cut, or die axis. The milling cost does not depend on one axis.
+func costAxis(spec model.ManufacturingSpec) (axis, sign int, err error) {
+	if spec.Method == model.MethodMilling {
+		return 2, 1, nil
+	}
+	return spec.PrincipalAxis()
 }
 
 func materialUSD(volumeMM3 float64, mat model.MaterialCandidate) float64 {

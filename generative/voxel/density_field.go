@@ -42,12 +42,7 @@ func (f *DensityField) At(p [3]float64) float64 {
 	}
 	var sum, weight float64
 	for c := range 8 {
-		w, cell := 1.0, [3]int{}
-		for d := range 3 {
-			bit := (c >> d) & 1
-			cell[d] = base[d] + bit
-			w *= float64(bit)*frac[d] + float64(1-bit)*(1-frac[d])
-		}
+		cell, w := TrilinearCorner(c, base, frac)
 		if i := f.elementCell(cell); i >= 0 {
 			sum, weight = sum+w*f.cells[i], weight+w
 		}
@@ -56,6 +51,19 @@ func (f *DensityField) At(p [3]float64) float64 {
 		return 0
 	}
 	return sum / weight
+}
+
+// TrilinearCorner returns corner c (0..7) of the cell at base, and its interpolation weight.
+//
+//	at, w := voxel.TrilinearCorner(7, [3]int{2, 0, 5}, [3]float64{0.5, 0, 0.25})
+func TrilinearCorner(c int, base [3]int, frac [3]float64) (at [3]int, w float64) {
+	w = 1
+	for d := range 3 {
+		bit := (c >> d) & 1
+		at[d] = base[d] + bit
+		w *= float64(bit)*frac[d] + float64(1-bit)*(1-frac[d])
+	}
+	return at, w
 }
 
 // elementCell returns the lattice index of a cell that holds an element, or -1.

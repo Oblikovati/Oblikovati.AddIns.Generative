@@ -40,16 +40,7 @@ func (r *coarseRun) prepare(leader *trajectory) error {
 		return err
 	}
 	mat := r.job.out.Material
-	r.path = &trajectory{material: mat, method: r.job.out.Spec.Method}
-	cfg := r.ws.optimizeConfig(mat)
-	if leader != nil {
-		shared := leader.branchPoint(mat, d.problem.Study.Objective)
-		r.path = leader.prefix(shared, mat)
-		if shared < len(leader.steps) {
-			cfg.InitDesign, cfg.FirstStep = toFloat64(leader.steps[shared].design), shared+1
-		}
-		r.job.sharedSteps = shared
-	}
+	cfg := r.follow(leader, r.ws.optimizeConfig(mat))
 	if r.cfg, r.task.res, err = r.ws.configure(d, cfg, mat, r.job.out.Spec); err != nil || r.path.final != nil {
 		return err
 	}
@@ -59,6 +50,21 @@ func (r *coarseRun) prepare(leader *trajectory) error {
 	}
 	r.run, err = opt.NewOptimizer(d.grid, cases, r.cfg)
 	return err
+}
+
+// follow takes over the steps of the leader that are also valid for this outcome.
+func (r *coarseRun) follow(leader *trajectory, cfg opt.OptimizeConfig) opt.OptimizeConfig {
+	mat := r.job.out.Material
+	if leader == nil {
+		r.path = &trajectory{material: mat, method: r.job.out.Spec.Method}
+		return cfg
+	}
+	shared := leader.branchPoint(mat, r.ws.problem.Study.Objective)
+	r.path, r.job.sharedSteps = leader.prefix(shared, mat), shared
+	if shared < len(leader.steps) {
+		cfg.InitDesign, cfg.FirstStep = toFloat64(leader.steps[shared].design), shared+1
+	}
+	return cfg
 }
 
 func (r *coarseRun) optimize() (float64, bool, error) {
@@ -78,12 +84,16 @@ func (r *coarseRun) optimize() (float64, bool, error) {
 		r.steps += extra
 		return float64(snap.Log.Step) / float64(r.steps), false, nil
 	}
+	return 1, true, r.finishPath()
+}
+
+func (r *coarseRun) finishPath() error {
 	res, err := r.run.Finish()
 	if err != nil {
-		return 0, false, err
+		return err
 	}
 	r.path.final, r.path.finalLog, r.run = res.PhysicalRho, res.Final, nil
-	return 1, true, nil
+	return nil
 }
 
 // evaluate computes one checkpoint per call.
