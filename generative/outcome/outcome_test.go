@@ -102,3 +102,17 @@ func TestLabelsAndAxesAreUsableInThePanels(t *testing.T) {
 		t.Error("paused is active, done is not, and an empty outcome has no final design")
 	}
 }
+
+func TestTradeOffConnectsOnlyTheBestAcceptableOutcomes(t *testing.T) {
+	all := studyResults() // 3 is worse than 2, 4 misses a limit, 5 has no result
+	outcome.IndexCosts(all)
+	if line := ids(outcome.TradeOff(all, outcome.AxisMass, outcome.AxisCost)); !slices.Equal(line, []string{"OUT_1", "OUT_2"}) {
+		t.Fatalf("mass and cost line %v (expected OUT_1, then OUT_2)", line)
+	}
+	if line := ids(outcome.TradeOff(all[:2], outcome.AxisCost, outcome.AxisMass)); !slices.Equal(line, []string{"OUT_2", "OUT_1"}) {
+		t.Fatalf("cost and mass line %v (expected OUT_2, then OUT_1)", line)
+	}
+	if line := outcome.TradeOff(all[4:], outcome.AxisMass, outcome.AxisCost); len(line) != 0 {
+		t.Fatalf("line %v without results (expected none)", line)
+	}
+}

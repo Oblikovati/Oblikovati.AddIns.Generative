@@ -94,3 +94,19 @@ func TestBandRemovesDistantDesignVoxelsAndKeepsPreserve(t *testing.T) {
 		}
 	}
 }
+
+func TestTrilinearCornerReproducesThePoint(t *testing.T) {
+	base, frac := [3]int{2, -1, 5}, [3]float64{0.5, 0, 0.25}
+	var sum float64
+	var mean [3]float64
+	for c := range 8 {
+		at, w := voxel.TrilinearCorner(c, base, frac)
+		sum += w
+		for d := range 3 {
+			mean[d] += w * float64(at[d])
+		}
+	}
+	if want := [3]float64{2.5, -1, 5.25}; sum != 1 || mean != want {
+		t.Fatalf("weights %g, mean corner %v (expected 1 and %v)", sum, mean, want)
+	}
+}
