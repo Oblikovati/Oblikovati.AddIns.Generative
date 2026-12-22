@@ -20,6 +20,7 @@ type CageReport struct {
 	Topology     TopologyReport
 	RegularRatio float64 // share of vertices with valence 4
 	HausdorffMM  float64 // largest distance between the cage and the isosurface
+	UnfoldMM     float64 // largest shift that the repair of folded patches needed
 }
 
 const (

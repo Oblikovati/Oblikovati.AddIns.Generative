@@ -43,6 +43,17 @@ func ConvertToPatches(control *QuadMesh, levels int) (*PatchSolid, error) {
 	for range levels {
 		control = CatmullClark(control)
 	}
+	out, err := convert(control)
+	if err != nil {
+		return nil, err
+	}
+	if folded := out.foldedPatches(); len(folded) > 0 {
+		return nil, fmt.Errorf("brep: patch %d is folded near %v (expected normals within 90 degrees)", folded[0], control.Vertices[out.Patches[folded[0]].Corners[0]])
+	}
+	return out, nil
+}
+
+func convert(control *QuadMesh) (*PatchSolid, error) {
 	t, err := newQuadTopology(control)
 	if err != nil {
 		return nil, err
@@ -52,7 +63,7 @@ func ConvertToPatches(control *QuadMesh, levels int) (*PatchSolid, error) {
 	}
 	out := &PatchSolid{Control: control, Patches: make([]BezierPatch, len(control.Quads))}
 	out.build(cornerJets(buildFans(t), len(control.Quads)))
-	return out, out.checkFolds()
+	return out, nil
 }
 
 func checkValences(m *QuadMesh) error {
@@ -99,21 +110,22 @@ func isRegular(j [4]cornerJet) bool {
 
 const foldSamples = 4
 
-// checkFolds refuses a patch whose normal turns away from its quad. The host would accept
-// such a face, but its trim curves and offsets fail later.
-func (s *PatchSolid) checkFolds() error {
+// foldedPatches lists the patches whose normal turns away from their center normal. The host
+// would accept such a face, but its trim curves and offsets fail later.
+func (s *PatchSolid) foldedPatches() []int {
 	folded := make([]bool, len(s.Patches))
 	voxel.ForEachChunk(len(folded), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			folded[i] = s.isFolded(&s.Patches[i])
 		}
 	})
+	var out []int
 	for i, bad := range folded {
 		if bad {
-			return fmt.Errorf("brep: patch %d is folded near %v (expected normals within 90 degrees)", i, s.Control.Vertices[s.Patches[i].Corners[0]])
+			out = append(out, i)
 		}
 	}
-	return nil
+	return out
 }
 
 func (s *PatchSolid) isFolded(p *BezierPatch) bool {

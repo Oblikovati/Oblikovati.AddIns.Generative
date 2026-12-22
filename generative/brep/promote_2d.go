@@ -149,26 +149,49 @@ func (w *sketchWriter) findProfile(r PlateRegion) (int, error) {
 	return 0, fmt.Errorf("brep: sketch %d has profiles %+v (expected one with %d holes and about %g cm²)", w.index, list.Profiles, len(r.Holes), want)
 }
 
-// combine joins the new bodies with the Preserves. The extrusions changed the body list.
+// combine joins the plate with the Preserves. The Preserve bodies stay in the Part, because
+// the study and its other outcomes refer to them.
 func (p *platePromotion) combine() error {
-	now, err := bodyIndices(p.api)
+	plates, now, err := p.newBodies()
 	if err != nil {
 		return err
 	}
-	args := featureargs.Combine{TargetIndex: now[p.req.Preserves[0]], Operation: "join"}
-	for _, key := range p.req.Preserves[1:] {
+	args := featureargs.Combine{TargetIndex: now[plates[0]], Operation: "join", KeepToolBodies: true}
+	for _, key := range p.req.Preserves {
 		args.ToolIndices = append(args.ToolIndices, now[key])
 	}
-	for key, index := range now {
-		if _, old := p.before[key]; !old {
-			args.ToolIndices = append(args.ToolIndices, index)
-		}
+	if err := p.addFeature(args); err != nil || len(plates) == 1 {
+		return err
 	}
-	if got, want := len(args.ToolIndices), len(p.req.Preserves)-1+len(p.req.Plate.Regions); got != want {
-		return fmt.Errorf("brep: combine has %d tool bodies (expected %d)", got, want)
+	if now, err = bodyIndices(p.api); err != nil {
+		return err
 	}
-	slices.Sort(args.ToolIndices) // the order of a map is random
+	rest := featureargs.Combine{TargetIndex: now[plates[0]], Operation: "join"}
+	for _, key := range plates[1:] { // these bodies become a part of the first one
+		rest.ToolIndices = append(rest.ToolIndices, now[key])
+	}
+	return p.addFeature(rest)
+}
+
+func (p *platePromotion) addFeature(args featureargs.Combine) error {
 	name, err := addHealthyFeature(p.api, args)
 	p.features = append(p.features, name)
 	return err
+}
+
+// newBodies returns the keys of the extruded regions in body order, and all body indices.
+func (p *platePromotion) newBodies() (keys []string, now map[string]int, err error) {
+	if now, err = bodyIndices(p.api); err != nil {
+		return nil, nil, err
+	}
+	for key := range now {
+		if _, old := p.before[key]; !old {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) != len(p.req.Plate.Regions) {
+		return nil, nil, fmt.Errorf("brep: the extrusions made %d bodies (expected %d)", len(keys), len(p.req.Plate.Regions))
+	}
+	slices.SortFunc(keys, func(a, b string) int { return now[a] - now[b] }) // the order of a map is random
+	return keys, now, nil
 }

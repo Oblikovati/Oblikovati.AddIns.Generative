@@ -11,6 +11,7 @@ import (
 	"oblikovati.org/api/client"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/api/wire/featureargs"
+	"oblikovati.org/generative/generative/brep/breptest"
 )
 
 // slotPlate has a slot profile (two half circles) with one round hole, and a second region
@@ -28,11 +29,11 @@ func slotPlate(t *testing.T) *PlatePart {
 	}}
 }
 
-func plateHost(t *testing.T, plate *PlatePart) *fakeHost {
+func plateHost(t *testing.T, plate *PlatePart) *breptest.Host {
 	t.Helper()
-	h := newFakeHost(t, "P1", "OTHER", "P2")
+	h := breptest.NewHost(t, "P1", "OTHER", "P2")
 	for i, r := range plate.Regions {
-		h.sketch.profiles = append(h.sketch.profiles, wire.ProfileInfo{Index: i, Area: r.AreaMM2() / 100, Closed: true, Holes: len(r.Holes)})
+		h.Sketch.Profiles = append(h.Sketch.Profiles, wire.ProfileInfo{Index: i, Area: r.AreaMM2() / 100, Closed: true, Holes: len(r.Holes)})
 	}
 	return h
 }
@@ -40,26 +41,29 @@ func plateHost(t *testing.T, plate *PlatePart) *fakeHost {
 func TestPromotePlateAddsConstrainedSketchesAndJoins(t *testing.T) {
 	plate := slotPlate(t)
 	h := plateHost(t, plate)
-	h.sketch.params = []wire.ParameterInfo{{Name: "OUT_7_thickness"}}
+	h.Sketch.Params = []wire.ParameterInfo{{Name: "OUT_7_thickness"}}
 	got, err := PromotePlate(client.New(h), PlateRequest{OutcomeID: "OUT-7", Plate: plate, Preserves: []string{"P1", "P2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Features) != 3 || len(h.sketch.dof) != 2 || !slices.Contains(got.Parameters, "OUT_7_2_thickness") {
-		t.Fatalf("result %+v, %d sketches (expected 2 extrusions, 1 combine, and a new prefix)", got, len(h.sketch.dof))
+	if len(got.Features) != 4 || len(h.Sketch.DOF) != 2 || !slices.Contains(got.Parameters, "OUT_7_2_thickness") {
+		t.Fatalf("result %+v, %d sketches (expected 2 extrusions, 2 combine features, and a new prefix)", got, len(h.Sketch.DOF))
 	}
-	if p := h.sketch.planes[0]; p.Refs[0] != "origin/plane/yz" || p.Offset != "OUT_7_2_offset" {
+	if p := h.Sketch.Planes[0]; p.Refs[0] != "origin/plane/yz" || p.Offset != "OUT_7_2_offset" {
 		t.Fatalf("work plane %+v (expected a parameter offset from yz)", p)
 	}
-	second := decode[featureargs.Extrude](t, h.added[1].Args)
+	second := breptest.Decode[featureargs.Extrude](t, h.Added[1].Args)
 	if second.SketchIndex != 1 || second.ProfileIndex != 1 || second.Distance != "OUT_7_2_thickness" {
 		t.Fatalf("extrusion %+v (expected sketch 1, profile 1, thickness parameter)", second)
 	}
-	join := decode[featureargs.Combine](t, h.added[2].Args)
-	if join.TargetIndex != 0 || !slices.Equal(join.ToolIndices, []int{2, 3, 4}) || join.Operation != "join" {
-		t.Fatalf("combine %+v (expected target 0 and tools 2, 3, 4)", join)
+	join, rest := breptest.Decode[featureargs.Combine](t, h.Added[2].Args), breptest.Decode[featureargs.Combine](t, h.Added[3].Args)
+	if join.TargetIndex != 3 || !slices.Equal(join.ToolIndices, []int{0, 2}) || !join.KeepToolBodies || join.Operation != "join" {
+		t.Fatalf("combine %+v (expected target 3 with the kept tools 0 and 2)", join)
 	}
-	for _, d := range h.sketch.dimensions {
+	if rest.TargetIndex != 3 || !slices.Equal(rest.ToolIndices, []int{4}) || rest.KeepToolBodies {
+		t.Fatalf("combine %+v (expected target 3 with the consumed tool 4)", rest)
+	}
+	for _, d := range h.Sketch.Dimensions {
 		if !strings.HasPrefix(d.Expression, "OUT_7_2_") {
 			t.Fatalf("dimension %+v has no parameter", d)
 		}
@@ -69,15 +73,15 @@ func TestPromotePlateAddsConstrainedSketchesAndJoins(t *testing.T) {
 func TestPromotePlateRemovesAPartialResult(t *testing.T) {
 	plate := slotPlate(t)
 	cases := map[string]struct {
-		change func(h *fakeHost, r *PlateRequest)
+		change func(h *breptest.Host, r *PlateRequest)
 		want   string
 		abort  bool
 	}{
-		"unknown preserve": {func(_ *fakeHost, r *PlateRequest) { r.Preserves = []string{"X"} }, `Preserve "X"`, false},
-		"no region":        {func(_ *fakeHost, r *PlateRequest) { r.Plate = &PlatePart{} }, "1 region", false},
-		"free sketch":      {func(h *fakeHost, _ *PlateRequest) { h.sketch.loose = 2 }, "2 degrees of freedom", true},
-		"no profile":       {func(h *fakeHost, _ *PlateRequest) { h.sketch.profiles = nil }, "has profiles", true},
-		"sick feature":     {func(h *fakeHost, _ *PlateRequest) { h.sick = true }, "not healthy", true},
+		"unknown preserve": {func(_ *breptest.Host, r *PlateRequest) { r.Preserves = []string{"X"} }, `Preserve "X"`, false},
+		"no region":        {func(_ *breptest.Host, r *PlateRequest) { r.Plate = &PlatePart{} }, "1 region", false},
+		"free sketch":      {func(h *breptest.Host, _ *PlateRequest) { h.Sketch.Loose = 2 }, "2 degrees of freedom", true},
+		"no profile":       {func(h *breptest.Host, _ *PlateRequest) { h.Sketch.Profiles = nil }, "has profiles", true},
+		"sick feature":     {func(h *breptest.Host, _ *PlateRequest) { h.Sick = true }, "not healthy", true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -88,8 +92,8 @@ func TestPromotePlateRemovesAPartialResult(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("error %v (expected %q)", err, c.want)
 			}
-			if slices.Contains(h.log, wire.MethodTransactionAbort) != c.abort || slices.Contains(h.log, wire.MethodTransactionEnd) {
-				t.Fatalf("calls %v (expected abort=%v and no commit)", h.log, c.abort)
+			if slices.Contains(h.Log, wire.MethodTransactionAbort) != c.abort || slices.Contains(h.Log, wire.MethodTransactionEnd) {
+				t.Fatalf("calls %v (expected abort=%v and no commit)", h.Log, c.abort)
 			}
 		})
 	}
