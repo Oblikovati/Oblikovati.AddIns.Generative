@@ -28,7 +28,7 @@ footer{margin-top:40px;font-size:13px}
 <p class="soft">{{.Created}}</p>
 <p>{{.Summary}}</p>
 <h2>Trade-off</h2>
-<figure>{{template "scatter" .Scatter}}<figcaption>The number is the outcome number and the shape is the manufacturing method. Blue outcomes are on the best trade-off line. An outcome that does not meet all limits is not on the line.</figcaption></figure>
+<figure>{{template "scatter" .Scatter}}<figcaption>The number is the outcome number and the shape is the manufacturing method. Blue outcomes are the best trade-off between these two metrics. The Pareto column in the table compares mass, displacement, safety factor, and cost together. An outcome that does not meet all limits is not a candidate.</figcaption></figure>
 {{template "table" .Results}}
 <h2>Outcomes</h2>
 <div class="cards">
