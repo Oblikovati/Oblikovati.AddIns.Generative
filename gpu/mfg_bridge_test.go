@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package mfg_test
+package gpu_test
 
 import (
 	"testing"
@@ -12,6 +12,7 @@ import (
 	"oblikovati.org/generative/generative/opt"
 	"oblikovati.org/generative/generative/solver/cpu"
 	"oblikovati.org/generative/generative/voxel"
+	"oblikovati.org/generative/gpu"
 )
 
 // bridgeStudy is a shallow span on two feet with a load in the middle of the top. Its
@@ -49,36 +50,47 @@ func bridgeConfig(projector *mfg.Projector) opt.OptimizeConfig {
 	return cfg
 }
 
-// TestAdditiveArchNeedsNoSacrificialSupport is the acceptance benchmark of #14.
-func TestAdditiveArchNeedsNoSacrificialSupport(t *testing.T) {
+// optimizeBridge runs the bridge study on the device with manufacturing stages after the
+// length scale.
+func optimizeBridge(t *testing.T, dev *gpu.Device, volFrac float64, stages ...mfg.Stage) (*voxel.BrickGrid, []float64) {
+	t.Helper()
 	grid, cases := bridgeStudy(t)
-	setup := mfg.AdditiveSetup{Axis: 2, Sign: 1, OverhangDeg: 45}
-	scale, err := mfg.NewLengthScaleStage(grid, 2, []float64{0.5})
+	scale, err := dev.NewLengthScaleStage(grid, 2, []float64{0.5})
 	if err != nil {
 		t.Fatalf("NewLengthScaleStage: %v", err)
 	}
-	printing, err := mfg.NewAdditiveStage(grid, setup)
+	projector := mfg.NewProjector(cpu.ActivePreserveFlags(grid), append([]mfg.Stage{scale}, stages...)...)
+	cfg := bridgeConfig(projector)
+	cfg.TargetVolFrac = volFrac
+	res, err := dev.RunMMAOptimizeGPU(grid, cases, cfg)
+	if err != nil {
+		t.Fatalf("RunMMAOptimizeGPU: %v", err)
+	}
+	t.Logf("%d stages: %+v", len(projector.Stages), res.Final)
+	logSection(t, grid, res.PhysicalRho)
+	return grid, res.PhysicalRho
+}
+
+// TestAdditiveArchNeedsNoSacrificialSupport is the acceptance benchmark of #14.
+func TestAdditiveArchNeedsNoSacrificialSupport(t *testing.T) {
+	dev := openDevice(t, false)
+	grid, _ := bridgeStudy(t)
+	setup := mfg.AdditiveSetup{Axis: 2, Sign: 1, OverhangDeg: 45}
+	printing, err := dev.NewAdditiveStage(grid, setup)
 	if err != nil {
 		t.Fatalf("NewAdditiveStage: %v", err)
 	}
-	frozen := cpu.ActivePreserveFlags(grid)
-	reports := make([]mfg.OverhangReport, 2)
-	for i, projector := range []*mfg.Projector{mfg.NewProjector(frozen, scale), mfg.NewProjector(frozen, scale, printing)} {
-		res, err := opt.RunMMAOptimize(grid, cases, bridgeConfig(projector))
-		if err != nil {
-			t.Fatalf("RunMMAOptimize: %v", err)
-		}
-		if reports[i], err = mfg.AuditOverhang(grid, res.PhysicalRho, setup); err != nil {
-			t.Fatalf("AuditOverhang: %v", err)
-		}
-		t.Logf("additive=%v: %+v, unsupported %+v", i == 1, res.Final, reports[i])
-		logSection(t, grid, res.PhysicalRho)
+	defer func() { _ = printing.Close() }()
+	_, free := optimizeBridge(t, dev, 0.3)
+	_, printed := optimizeBridge(t, dev, 0.3, printing)
+	before, _ := mfg.AuditOverhang(grid, free, setup)
+	after, err := mfg.AuditOverhang(grid, printed, setup)
+	if err != nil {
+		t.Fatalf("AuditOverhang: %v", err)
 	}
-	if reports[0].Design == 0 {
-		t.Fatal("the free design needs no support; the benchmark has lost its overhang")
-	}
-	if reports[1] != (mfg.OverhangReport{}) {
-		t.Fatalf("unsupported cells with the additive filter: %+v (expected none)", reports[1])
+	t.Logf("unsupported cells: free %+v, additive %+v", before, after)
+	if before.Design == 0 || after != (mfg.OverhangReport{}) {
+		t.Fatalf("unsupported cells: free %+v, additive %+v (expected some, then none)", before, after)
 	}
 }
 
