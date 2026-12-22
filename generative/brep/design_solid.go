@@ -48,6 +48,16 @@ func (d DesignSolid) Validate() error {
 //
 //	mesh, report, err := brep.DesignSolid{Snapshot: snap, Level: 0.45, Meshes: meshes}.Extract()
 func (d DesignSolid) Extract() (*QuadMesh, CleanupReport, error) {
+	b, report, err := d.sample()
+	if err != nil {
+		return nil, report, err
+	}
+	mesh, err := b.surface()
+	return mesh, report, err
+}
+
+// sample returns the organic solid as a clean lattice.
+func (d DesignSolid) sample() (*latticeBuilder, CleanupReport, error) {
 	if err := d.Validate(); err != nil {
 		return nil, CleanupReport{}, err
 	}
@@ -56,11 +66,7 @@ func (d DesignSolid) Extract() (*QuadMesh, CleanupReport, error) {
 	b.limitByPreserves()
 	b.limitByObstacles()
 	report, err := b.cleanUp()
-	if err != nil {
-		return nil, report, err
-	}
-	mesh, err := b.surface()
-	return mesh, report, err
+	return b, report, err
 }
 
 func (b *latticeBuilder) cleanUp() (CleanupReport, error) {

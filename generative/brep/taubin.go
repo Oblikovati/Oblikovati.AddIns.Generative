@@ -19,6 +19,8 @@ type SmoothOptions struct {
 	// KeepOut returns the clearance that is missing at p, and the direction that restores it.
 	// It keeps the surface out of the Obstacles; nil means no Obstacle.
 	KeepOut func(p [3]float64) (missingMM float64, away [3]float64)
+	// Fixed selects the vertices that stay at their start point; nil means none.
+	Fixed func(p [3]float64) bool
 }
 
 // DefaultSmoothOptions removes the lattice steps but keeps members of two cells.
@@ -77,6 +79,10 @@ func meanOf(at [][3]float64, index []int32) [3]float64 {
 
 func (m *QuadMesh) limitShift(start *QuadMesh, opts SmoothOptions) {
 	for i := range m.Vertices {
+		if opts.Fixed != nil && opts.Fixed(start.Vertices[i]) {
+			m.Vertices[i] = start.Vertices[i]
+			continue
+		}
 		shift := voxel.Sub3(m.Vertices[i], start.Vertices[i])
 		if d := voxel.Norm3(shift); opts.MaxShiftMM > 0 && d > opts.MaxShiftMM {
 			m.Vertices[i] = voxel.Add3(start.Vertices[i], voxel.Scale3(shift, opts.MaxShiftMM/d))
