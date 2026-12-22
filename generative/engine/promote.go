@@ -32,14 +32,25 @@ func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid, report brep
 		return "", err
 	}
 	e.leaveExplore() // the preview would hide the new body
-	text := fmt.Sprintf("%s is now the solid body %q with %d faces. The largest distance to the design is %.2f mm.", job.outcome.Name(), result.Feature, result.Stats.Faces, report.DeviationMM)
+	return solidStatus(job.outcome.Name(), result, report), nil
+}
+
+// manyFaces is where each display update of the host starts to take seconds. A complex part
+// needs its faces, so this gives a warning and not a refusal.
+const manyFaces = 10_000
+
+func solidStatus(name string, result brep.SolidResult, report brep.SolidReport) string {
+	text := fmt.Sprintf("%s is now the solid body %q with %d faces. The largest distance to the design is %.2f mm.", name, result.Feature, result.Stats.Faces, report.DeviationMM)
+	if result.Stats.Faces > manyFaces {
+		text += " A body with this many faces makes the display slow. The Coarse density gives fewer faces and less accuracy."
+	}
 	if n := report.Cleanup.RemovedIslands + report.Cleanup.RemovedDeadEnds; n > 0 {
 		text += fmt.Sprintf(" %d small parts without a load path are not in the solid.", n)
 	}
 	if !result.Fused {
 		text += " It is a separate body that overlaps the Preserves, because the host refused the joined solid: " + result.Reason
 	}
-	return text, nil
+	return text
 }
 
 func (e *Engine) nearObstacles(job *designJob, solid *brep.PatchSolid) []brep.ObstacleBody {
