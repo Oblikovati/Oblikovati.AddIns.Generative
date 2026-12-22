@@ -232,16 +232,26 @@ func makeStressAdjointOp(pipe PipelineHandle, bufs []BufferHandle, count int, mo
 //	res, err := dev.RunMMAOptimizeGPU(grid, loadCases, cfg)
 func (d *Device) RunMMAOptimizeGPU(grid *voxel.BrickGrid, cases []*bc.AssembledLoadCase, cfg opt.OptimizeConfig) (*opt.OptimizeResult, error) {
 	defer d.TrimIdleBuffers()
-	cfg.ElasticSolver = d.SolveElasticityMGCG
-	cfg.StressEvaluator = d.EvalPNormStressAdjointGPU
-	if cfg.Projector == nil {
-		proj, err := d.newGPUConicHeavisideProjector(grid, cfg.FilterRadiusMM)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Projector = proj
+	cfg, err := d.ConfigureOptimize(grid, cfg)
+	if err != nil {
+		return nil, err
 	}
 	return opt.RunMMAOptimize(grid, cases, cfg)
+}
+
+// ConfigureOptimize returns cfg with its elasticity, stress, and filter kernels on the
+// device. A projector that cfg already has is kept (#16).
+//
+//	cfg, err := dev.ConfigureOptimize(grid, cfg)
+func (d *Device) ConfigureOptimize(grid *voxel.BrickGrid, cfg opt.OptimizeConfig) (opt.OptimizeConfig, error) {
+	cfg.ElasticSolver = d.SolveElasticityMGCG
+	cfg.StressEvaluator = d.EvalPNormStressAdjointGPU
+	if cfg.Projector != nil {
+		return cfg, nil
+	}
+	var err error
+	cfg.Projector, err = d.newGPUConicHeavisideProjector(grid, cfg.FilterRadiusMM)
+	return cfg, err
 }
 
 type gpuConicProjector struct {

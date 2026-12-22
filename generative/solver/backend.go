@@ -39,6 +39,7 @@ type Backend interface {
 	Voxelize(in voxel.DomainInput) (*voxel.BrickGrid, error)
 	SolveElasticity(grid *voxel.BrickGrid, k0 cpu.Stiffness24, elemModuliMPa []float64, cset *bc.ConstraintSet, rhs []float64, cfg cpu.SolveConfig) ([]float64, cpu.SolveStats, error)
 	RunSIMP(grid *voxel.BrickGrid, loadCases []*bc.AssembledLoadCase, cfg cpu.SIMPConfig) (*cpu.SIMPResult, error)
+	Accelerator
 	Close() error
 }
 

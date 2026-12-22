@@ -89,6 +89,8 @@ type DomainInput struct {
 	ExactEnvelope  bool
 	NarrowBandMM   float64
 	SymmetryPlanes []model.SymmetryPlane
+	// Keep limits the design voxels to a band around a known design; nil keeps all (#16).
+	Keep func(pMM [3]float64) bool
 }
 
 // ClassifiedBrick carries pre-classified flags and SDFs (e.g. from Vulkan GPU) for one brick.
@@ -163,6 +165,7 @@ func BuildBrickGridCPU(in DomainInput) (*BrickGrid, error) {
 	roleBVHs := buildRoleBVHs(in.Meshes)
 	keepObs := len(in.SymmetryPlanes) > 0
 	candidates := classifyAllCandidateBricksCPU(origin, in.PitchMM, band, brickDims, roleBVHs, in.ExactEnvelope, keepObs)
+	KeepBand(origin, in.PitchMM, candidates, in.Keep)
 	return AssembleSparseGridWithBand(origin, in.PitchMM, band, brickDims, candidates, in.SymmetryPlanes), nil
 }
 
