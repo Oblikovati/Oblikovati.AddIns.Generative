@@ -86,7 +86,7 @@ func measureAndAppendCaseStress(st *mmaLoopState, step, l int, fVals *[]float64,
 }
 
 func appendNormalizedStressCon(st *mmaLoopState, step, l int, maxSig, pNorm float64, dSigDRho []float64, fVals *[]float64, dfPhys *[][]float64) {
-	st.stressNormC[l] = updateAdaptiveNormFactor(st.stressNormC[l], step, maxSig, pNorm)
+	st.stressNormC[l] = updateAdaptiveNormFactor(st.stressNormC[l], step <= st.cfg.FirstStep, maxSig, pNorm)
 	scale := st.stressNormC[l] / max(st.cfg.YieldMPa/st.cfg.SafetyFactor, 1e-9)
 	*fVals = append(*fVals, scale*pNorm-1.0)
 	*dfPhys = append(*dfPhys, scaleSliceCopy(dSigDRho, scale))
@@ -122,7 +122,7 @@ func measureAndAppendCaseDisp(st *mmaLoopState, step, l int, fVals *[]float64, d
 	if err != nil {
 		return 0, 0, err
 	}
-	st.dispNormC[l] = updateAdaptiveNormFactor(st.dispNormC[l], step, dEval.MaxDispMM, dEval.PNormMM)
+	st.dispNormC[l] = updateAdaptiveNormFactor(st.dispNormC[l], step <= st.cfg.FirstStep, dEval.MaxDispMM, dEval.PNormMM)
 	scale := st.dispNormC[l] / max(st.cfg.MaxDisplacementMM, 1e-9)
 	sens := CompleteAdjointSensitivity(st.grid.Levels[0].ElemNodes, st.k0, u, lam, st.dEdPhys, nil, alc.ElementGravityDerivative())
 	*fVals = append(*fVals, scale*dEval.PNormMM-1.0)
@@ -130,12 +130,12 @@ func measureAndAppendCaseDisp(st *mmaLoopState, step, l int, fVals *[]float64, d
 	return dEval.MaxDispMM, stats.Iterations, nil
 }
 
-func updateAdaptiveNormFactor(prev float64, step int, trueMax, pNorm float64) float64 {
+func updateAdaptiveNormFactor(prev float64, first bool, trueMax, pNorm float64) float64 {
 	if pNorm <= 1e-30 || trueMax <= 1e-30 {
 		return 1.0
 	}
 	ratio := min(max(trueMax/pNorm, 0.5), 8.0)
-	if step <= 1 {
+	if first {
 		return ratio
 	}
 	return 0.5*prev + 0.5*ratio
