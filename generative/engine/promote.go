@@ -18,12 +18,12 @@ func (e *Engine) designSolid(job *designJob) error {
 			return nil, err
 		}
 		e.logger.Info("generative: solid is ready", "outcome", job.outcome.ID, "patches", len(solid.Patches), "deviationMM", report.DeviationMM)
-		return func() (string, error) { return e.commitSolid(job, solid, report.DeviationMM) }, nil
+		return func() (string, error) { return e.commitSolid(job, solid, report) }, nil
 	})
 	return nil
 }
 
-func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid, deviationMM float64) (string, error) {
+func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid, report brep.SolidReport) (string, error) {
 	result, err := brep.PromoteSolid(e.modeling, brep.SolidRequest{
 		OutcomeID: job.outcome.ID, Name: fmt.Sprintf("Outcome %d (%s)", job.outcome.Number, job.outcome.ID), Solid: solid,
 		Preserves: bodyKeys(job.study, model.RolePreserve), Obstacles: e.nearObstacles(job, solid),
@@ -32,7 +32,10 @@ func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid, deviationMM
 		return "", err
 	}
 	e.leaveExplore() // the preview would hide the new body
-	text := fmt.Sprintf("%s is now the solid body %q with %d faces. The largest distance to the design is %.2f mm.", job.outcome.Name(), result.Feature, result.Stats.Faces, deviationMM)
+	text := fmt.Sprintf("%s is now the solid body %q with %d faces. The largest distance to the design is %.2f mm.", job.outcome.Name(), result.Feature, result.Stats.Faces, report.DeviationMM)
+	if n := report.Cleanup.RemovedIslands + report.Cleanup.RemovedDeadEnds; n > 0 {
+		text += fmt.Sprintf(" %d small parts without a load path are not in the solid.", n)
+	}
 	if !result.Fused {
 		text += " It is a separate body that overlaps the Preserves, because the host refused the joined solid: " + result.Reason
 	}
@@ -83,7 +86,7 @@ func (e *Engine) commitPlate(job *designJob, plate *brep.PlatePart) (string, err
 	e.leaveExplore()
 	text := fmt.Sprintf("%s is now %d native features with %d parameters. The largest distance to the design is %.2f mm.", job.outcome.Name(), len(result.Features), len(result.Parameters), plate.DeviationMM)
 	if plate.DroppedLoops > 0 {
-		text += fmt.Sprintf(" %d openings or islands were too small and are not in the sketch.", plate.DroppedLoops)
+		text += fmt.Sprintf(" %d small openings or parts without a load path are not in the sketch.", plate.DroppedLoops)
 	}
 	return text, nil
 }

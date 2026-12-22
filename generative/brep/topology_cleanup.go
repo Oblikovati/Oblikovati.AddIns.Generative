@@ -10,9 +10,10 @@ var facePairs = [3][2]int{{1, 2}, {2, 0}, {0, 1}}
 // CleanupReport tells what the topology cleanup changed. The caller shows it to the user,
 // because each number is a difference between the optimized design and the solid.
 type CleanupReport struct {
-	RemovedIslands int // parts that touch no Preserve
-	FilledCavities int // closed voids, which no process can make
-	RepairedNodes  int // diagonal contacts: pinch vertices and tunnels below the lattice pitch
+	RemovedDeadEnds int // parts at only one Preserve, which carry no load
+	RemovedIslands  int // parts that touch no Preserve
+	FilledCavities  int // closed voids, which no process can make
+	RepairedNodes   int // diagonal contacts: pinch vertices and tunnels below the lattice pitch
 }
 
 // WellCompose removes every diagonal contact of the solid, so that the surface through the
@@ -161,7 +162,11 @@ func DropIslands(l *ScalarLattice, anchor []int32) int {
 	if anchor == nil {
 		keep = largestRegion(label, count)
 	}
-	removed := 0
+	return l.clearRegions(label, keep)
+}
+
+// clearRegions makes the regions outside that are not in keep, and returns their number.
+func (l *ScalarLattice) clearRegions(label []int32, keep []bool) (removed int) {
 	for _, kept := range keep {
 		if !kept {
 			removed++

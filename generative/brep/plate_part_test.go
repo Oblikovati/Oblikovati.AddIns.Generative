@@ -64,6 +64,20 @@ func TestExtractPlateFindsTheWebAndTheWindow(t *testing.T) {
 	}
 }
 
+// A spur at one bushing carries no load, but would need its own sketch and body.
+func TestDeadEndsAreRemovedAndReported(t *testing.T) {
+	spur := func(x, y float64) float64 { return math.Max(math.Abs(x-24.5)-1.5, math.Abs(y)-4) }
+	d := linkDesign(t, func(x, y float64) float64 { return math.Min(webWithWindow(x, y), spur(x, y)) })
+	_, report, err := d.Extract()
+	if err != nil || report.RemovedDeadEnds != 1 {
+		t.Fatalf("report %+v, err %v (expected one dead end)", report, err)
+	}
+	plate, err := d.ExtractPlate(2)
+	if err != nil || len(plate.Regions) != 1 {
+		t.Fatalf("plate %+v, err %v (expected only the web)", plate, err)
+	}
+}
+
 func TestExtractPlateRefusesAPartInPieces(t *testing.T) {
 	split := func(x, y float64) float64 { return math.Max(webWithWindow(x, y), 3-math.Abs(x)) }
 	if _, err := linkDesign(t, split).ExtractPlate(2); err == nil || !strings.Contains(err.Error(), "RIGHT") {

@@ -4,6 +4,7 @@ package brep
 
 // SolidReport holds the measured quality of a solid.
 type SolidReport struct {
+	Cleanup     CleanupReport
 	Cage        CageReport
 	DeviationMM float64 // largest distance of the patches from the surface of the design
 }
@@ -14,8 +15,8 @@ type SolidReport struct {
 //
 //	solid, report, err := brep.BuildSolid(design, brep.PatchStandard)
 func BuildSolid(d DesignSolid, density PatchDensity) (solid *PatchSolid, report SolidReport, err error) {
-	iso, _, err := d.Extract()
-	if err != nil {
+	iso, cleanup, err := d.Extract()
+	if report.Cleanup = cleanup; err != nil {
 		return nil, report, err
 	}
 	opts := RemeshOptions{CellMM: d.Snapshot.PitchMM, Density: density}

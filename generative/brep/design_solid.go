@@ -77,6 +77,7 @@ func (b *latticeBuilder) finish() (CleanupReport, error) {
 func (b *latticeBuilder) cleanUp() (CleanupReport, error) {
 	report := CleanupReport{RepairedNodes: WellCompose(b.lat, b.locked), FilledCavities: FillCavities(b.lat)}
 	report.RemovedIslands = DropIslands(b.lat, b.anchors())
+	report.RemovedDeadEnds = b.dropDeadEnds()
 	if apart := b.unbridged(); len(apart) > 0 {
 		return report, fmt.Errorf("brep: the design does not connect Preserve %s to the other Preserves (expected one load path)", strings.Join(apart, ", "))
 	}
@@ -300,6 +301,28 @@ func (b *latticeBuilder) anchors() []int32 {
 		return nil
 	}
 	return b.owner
+}
+
+// dropDeadEnds removes the organic regions that touch only one of several Preserves. They
+// carry no load from one Preserve to another, but each one is a separate piece in the CAD
+// model. The largest region stays, because Preserves can also touch each other.
+func (b *latticeBuilder) dropDeadEnds() int {
+	if len(b.preserves) < 2 {
+		return 0
+	}
+	label, count := b.lat.labelRegions(true)
+	first, keep := make([]int32, count), largestRegion(label, count)
+	for k := range first {
+		first[k] = noAnchor
+	}
+	for i, k := range label {
+		if k < 0 || b.owner[i] == noAnchor {
+			continue
+		}
+		keep[k] = keep[k] || first[k] != noAnchor && first[k] != b.owner[i]
+		first[k] = b.owner[i]
+	}
+	return b.lat.clearRegions(label, keep)
 }
 
 // unbridged returns the names of the Preserves that no organic part connects to the first

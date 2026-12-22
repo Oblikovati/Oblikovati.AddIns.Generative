@@ -19,7 +19,7 @@ type PlatePart struct {
 	Regions []PlateRegion
 	// DeviationMM is the largest distance between the design and the curves.
 	DeviationMM  float64
-	DroppedLoops int // islands and holes below the resolution of the design
+	DroppedLoops int // islands, dead ends, and holes below the resolution of the design
 }
 
 // PlateRegion is one connected profile with its holes.
@@ -61,9 +61,11 @@ func (d DesignSolid) ExtractPlate(axis int) (*PlatePart, error) {
 	}
 	out := &PlatePart{Axis: axis, LoMM: field.loMM, HiMM: field.hiMM}
 	profiles := out.sortLoops(field)
+	found := len(profiles)
 	if profiles, err = b.connectedProfiles(field, axis, profiles); err != nil {
 		return nil, err
 	}
+	out.DroppedLoops += found - len(profiles)
 	out.fit(profiles, field.pitch)
 	return out, nil
 }
@@ -107,10 +109,11 @@ func assignHoles(all []profile, holes [][]point2) []profile {
 	return all
 }
 
-// connectedProfiles drops the regions that touch no Preserve. It returns an error when the
+// connectedProfiles drops the regions that carry no load: they touch no Preserve, or only one
+// of several. It returns an error when the
 // plate does not connect all Preserves, because the part would then be in pieces.
 func (b *latticeBuilder) connectedProfiles(f *plateField, axis int, all []profile) ([]profile, error) {
-	links, used := b.plateLinks(f, axis, all)
+	links, ends := b.plateLinks(f, axis, all)
 	var apart []string
 	for id := 1; id < len(b.preserves); id++ {
 		if links.find(int32(id)) != links.find(0) {
@@ -122,7 +125,7 @@ func (b *latticeBuilder) connectedProfiles(f *plateField, axis int, all []profil
 	}
 	var out []profile
 	for k, p := range all {
-		if used[k] || len(b.preserves) == 0 {
+		if len(ends[k]) >= min(2, len(b.preserves)) {
 			out = append(out, p)
 		}
 	}
@@ -132,10 +135,14 @@ func (b *latticeBuilder) connectedProfiles(f *plateField, axis int, all []profil
 	return out, nil
 }
 
-// plateLinks joins each Preserve with the profiles that enter it.
-func (b *latticeBuilder) plateLinks(f *plateField, axis int, all []profile) (links disjointSet, used []bool) {
+// plateLinks joins each Preserve with the profiles that enter it, and lists the Preserves of
+// each profile.
+func (b *latticeBuilder) plateLinks(f *plateField, axis int, all []profile) (links disjointSet, ends []map[int32]bool) {
 	n := len(b.preserves)
-	links, used = newDisjointSet(n+len(all)), make([]bool, len(all))
+	links, ends = newDisjointSet(n+len(all)), make([]map[int32]bool, len(all))
+	for k := range ends {
+		ends[k] = map[int32]bool{}
+	}
 	for i, owner := range b.owner {
 		c := b.lat.coord(i)
 		column := c[(axis+1)%3] + c[(axis+2)%3]*f.dims[0]
@@ -145,10 +152,10 @@ func (b *latticeBuilder) plateLinks(f *plateField, axis int, all []profile) (lin
 		at := f.node(column)
 		if k := slices.IndexFunc(all, func(p profile) bool { return p.contains(at) }); k >= 0 {
 			links.join(owner, int32(n+k))
-			used[k] = true
+			ends[k][owner] = true
 		}
 	}
-	return links, used
+	return links, ends
 }
 
 func (o *PlatePart) fit(profiles []profile, cellMM float64) {
