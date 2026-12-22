@@ -63,10 +63,15 @@ func (d DesignSolid) sample() (*latticeBuilder, CleanupReport, error) {
 	}
 	b := newLatticeBuilder(d)
 	b.fillFromDensity()
+	report, err := b.finish()
+	return b, report, err
+}
+
+// finish applies the limits of the study bodies and repairs the topology.
+func (b *latticeBuilder) finish() (CleanupReport, error) {
 	b.limitByPreserves()
 	b.limitByObstacles()
-	report, err := b.cleanUp()
-	return b, report, err
+	return b.cleanUp()
 }
 
 func (b *latticeBuilder) cleanUp() (CleanupReport, error) {
@@ -123,25 +128,28 @@ func newLatticeBuilder(d DesignSolid) *latticeBuilder {
 	return b
 }
 
-// fillFromDensity sets phi from the density. Preserve cells take the density of the design
-// next to them, for a few layers, so a member continues straight into the Preserve.
+// fillFromDensity sets phi from the density.
 func (b *latticeBuilder) fillFromDensity() {
-	rho, known := make([]float64, len(b.lat.Phi)), make([]bool, len(b.lat.Phi))
+	outside := b.design.Level * b.lat.PitchMM
+	known := make([]bool, len(b.lat.Phi))
 	for i := range b.lat.Phi {
-		b.flags[i] = voxel.FlagVoid
+		b.flags[i], b.lat.Phi[i] = voxel.FlagVoid, outside
 		if cell := b.snapshotCell(b.lat.coord(i)); cell >= 0 {
 			b.flags[i] = b.design.Snapshot.Flags[cell]
 			known[i] = b.flags[i] == voxel.FlagDesign || b.flags[i] == voxel.FlagStartingShape
 			if known[i] {
-				rho[i] = float64(b.design.Snapshot.Rho[cell])
+				b.lat.Phi[i] = outside - float64(b.design.Snapshot.Rho[cell])*b.lat.PitchMM
 			}
 		}
 	}
+	b.extendIntoPreserves(known)
+}
+
+// extendIntoPreserves gives the Preserve cells the values of the design next to them, for a
+// few layers, so a member continues straight into the Preserve.
+func (b *latticeBuilder) extendIntoPreserves(known []bool) {
 	for range overlapLayers {
-		b.extendLayer(rho, known)
-	}
-	for i := range b.lat.Phi {
-		b.lat.Phi[i] = (b.design.Level - rho[i]) * b.lat.PitchMM
+		b.extendLayer(b.lat.Phi, known)
 	}
 }
 
@@ -155,7 +163,7 @@ func (b *latticeBuilder) snapshotCell(c [3]int) int {
 	return (c[2]*s.Dims[1]+c[1])*s.Dims[0] + c[0]
 }
 
-func (b *latticeBuilder) extendLayer(rho []float64, known []bool) {
+func (b *latticeBuilder) extendLayer(phi []float64, known []bool) {
 	var fresh []int
 	for i, flag := range b.flags {
 		if flag != voxel.FlagPreserve || known[i] {
@@ -164,11 +172,11 @@ func (b *latticeBuilder) extendLayer(rho []float64, known []bool) {
 		sum, n := 0.0, 0.0
 		b.lat.forEachNeighbor(i, func(j int) {
 			if known[j] {
-				sum, n = sum+rho[j], n+1
+				sum, n = sum+phi[j], n+1
 			}
 		})
 		if n > 0 {
-			rho[i] = sum / n
+			phi[i] = sum / n
 			fresh = append(fresh, i)
 		}
 	}

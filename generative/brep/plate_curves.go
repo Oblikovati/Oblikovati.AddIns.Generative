@@ -30,7 +30,11 @@ type PlateLoop struct {
 const (
 	minArcTurn    = 100 * math.Pi / 180 // a shorter arc is not clear enough in a voxel design
 	minArcCount   = 8                   // points
+	minArcCells   = 4                   // radius; a smaller arc is the rounding of a voxel corner
 	pointsPerPole = 3                   // more poles follow the noise of the voxels
+	maxPoles      = 14                  // of one spline; a longer line gets more splines
+	splineError   = 0.35                // tolerance in cells, as for the cage of a solid
+	jointReach    = 5                   // points on each side that define the tangent of a joint
 )
 
 // curveFitter replaces the points of a boundary line by CAD curves.
@@ -128,7 +132,7 @@ func (f *curveFitter) longestArc(first int) (best arcRun, ok bool) {
 		if off > f.tolMM/2 {
 			break
 		}
-		if turn := turnAround(pts, center); math.Abs(turn) >= minArcTurn {
+		if turn := turnAround(pts, center); math.Abs(turn) >= minArcTurn && r >= 2*minArcCells*f.step {
 			best, ok = arcRun{first: first, count: count, center: center, r: r, turn: turn, off: off}, true
 		}
 	}
@@ -164,8 +168,18 @@ type joint struct {
 	at, dir point2
 }
 
+// freeJoint fits a parabola to the points around i, because one point has the noise of the
+// voxels.
 func (f *curveFitter) freeJoint(i int) joint {
-	return joint{index: i, at: f.at(i), dir: unit2(sub2(f.at(i+3), f.at(i-3)))}
+	var sum, slope, bend point2
+	var t2, t4 float64
+	for k := -jointReach; k <= jointReach; k++ {
+		t, p := float64(k), f.at(i+k)
+		sum, slope, bend = add2(sum, p), add2(slope, scale2(p, t)), add2(bend, scale2(p, t*t))
+		t2, t4 = t2+t*t, t4+t*t*t*t
+	}
+	at := scale2(sub2(scale2(sum, t4), scale2(bend, t2)), 1/((2*jointReach+1)*t4-t2*t2))
+	return joint{index: i, at: at, dir: unit2(slope)}
 }
 
 func (f *curveFitter) arcJoint(run arcRun, i int) joint {
@@ -177,14 +191,14 @@ func (f *curveFitter) arcJoint(run arcRun, i int) joint {
 	return joint{index: i, at: add2(run.center, scale2(out, run.r)), dir: dir}
 }
 
-// chain joins the arcs with one spline each. A line without an arc gets two splines, because
+// chain joins the arcs with splines. A line without an arc gets two splines or more, because
 // a host sketch needs two curves for a closed profile.
 func (f *curveFitter) chain(arcs []arcRun) []PlateCurve {
 	if len(arcs) == 0 {
 		start, middle := f.freeJoint(0), f.freeJoint(len(f.pts)/2)
 		end := start
 		end.index = len(f.pts)
-		return []PlateCurve{f.spline(start, middle), f.spline(middle, end)}
+		return append(f.splines(start, middle), f.splines(middle, end)...)
 	}
 	var out []PlateCurve
 	for k, run := range arcs {
@@ -196,21 +210,35 @@ func (f *curveFitter) chain(arcs []arcRun) []PlateCurve {
 		if k == len(arcs)-1 {
 			next.index += len(f.pts)
 		}
-		out = append(out, f.spline(end, next))
+		out = append(out, f.splines(end, next)...)
 	}
 	return out
 }
 
-// spline adds poles until the curve is inside the tolerance.
-func (f *curveFitter) spline(from, to joint) PlateCurve {
+// splines uses one spline where that is accurate enough. If not, it splits the line at the
+// largest error, so a tight corner does not make the poles of the whole line dense.
+func (f *curveFitter) splines(from, to joint) []PlateCurve {
+	const shortest = 4 * jointReach // points of the two parts together
+	curve, off, worstAt := f.spline(from, to)
+	count := to.index - from.index
+	if off <= splineError*2*f.step || count < shortest {
+		f.worst = max(f.worst, off)
+		return []PlateCurve{curve}
+	}
+	split := f.freeJoint(from.index + min(max(worstAt, count/4), count-count/4))
+	return append(f.splines(from, split), f.splines(split, to)...)
+}
+
+// spline adds poles until the curve is inside the tolerance. It also returns the largest
+// error and its point.
+func (f *curveFitter) spline(from, to joint) (out PlateCurve, off float64, worstAt int) {
 	pts := f.window(from.index, to.index-from.index+1)
 	pts[0], pts[len(pts)-1] = from.at, to.at
-	out, off := PlateCurve{Start: from.at, End: to.at}, math.Inf(1)
-	for n := 5; n <= max(len(pts)/pointsPerPole, 5) && off > f.tolMM; n += 1 + n/6 {
-		if poles, d := fitClampedSpline(pts, from.dir, to.dir, n); d < off {
-			out.Poles, off = poles, d
+	out, off = PlateCurve{Start: from.at, End: to.at}, math.Inf(1)
+	for n := 5; n <= max(min(len(pts)/pointsPerPole, maxPoles), 5) && off > splineError*2*f.step; n++ {
+		if poles, d, at := fitClampedSpline(pts, from.dir, to.dir, n); d < off {
+			out.Poles, off, worstAt = poles, d, at
 		}
 	}
-	f.worst = max(f.worst, off)
-	return out
+	return out, off, worstAt
 }

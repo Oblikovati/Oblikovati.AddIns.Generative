@@ -14,6 +14,7 @@ import (
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 	"oblikovati.org/generative/generative/bc"
+	"oblikovati.org/generative/generative/brep"
 	"oblikovati.org/generative/generative/meta"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/outcome"
@@ -72,6 +73,7 @@ type panelDrafts struct {
 // compute solver backend, transient offset registry, and FIFO worker goroutine.
 type Engine struct {
 	client           *client.Client
+	modeling         *client.Client // for a promotion: it waits for a busy host
 	logger           *slog.Logger
 	backend          solver.Backend
 	ownsBackend      bool
@@ -148,7 +150,7 @@ func NewEngineWithDeps(caller client.Caller, logger *slog.Logger, backend solver
 func NewEngineWithQueue(caller client.Caller, logger *slog.Logger, backend solver.Backend, build QueueBuilder) *Engine {
 	log, b, owns := resolveEngineDeps(logger, backend)
 	e := &Engine{
-		client: client.New(caller), logger: log, backend: b, ownsBackend: owns,
+		client: client.New(caller), modeling: client.New(brep.PatientCaller{Host: caller}), logger: log, backend: b, ownsBackend: owns,
 		themeKind: types.ThemeDark, drafts: defaultPanelDrafts(),
 		box: newMailbox(), doneCh: make(chan struct{}),
 		studies: model.NewDefaultStudySet(), offsets: space.NewOffsetRegistry(),

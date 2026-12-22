@@ -17,14 +17,14 @@ func (e *Engine) designSolid(job *designJob) error {
 		if err != nil {
 			return nil, err
 		}
-		e.logger.Info("generative: solid is ready", "outcome", job.outcome.ID, "patches", len(solid.Patches), "deviationMM", report.HausdorffMM, "unfoldMM", report.UnfoldMM)
-		return func() (string, error) { return e.commitSolid(job, solid) }, nil
+		e.logger.Info("generative: solid is ready", "outcome", job.outcome.ID, "patches", len(solid.Patches), "deviationMM", report.DeviationMM)
+		return func() (string, error) { return e.commitSolid(job, solid, report.DeviationMM) }, nil
 	})
 	return nil
 }
 
-func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid) (string, error) {
-	result, err := brep.PromoteSolid(e.client, brep.SolidRequest{
+func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid, deviationMM float64) (string, error) {
+	result, err := brep.PromoteSolid(e.modeling, brep.SolidRequest{
 		OutcomeID: job.outcome.ID, Name: fmt.Sprintf("Outcome %d (%s)", job.outcome.Number, job.outcome.ID), Solid: solid,
 		Preserves: bodyKeys(job.study, model.RolePreserve), Obstacles: e.nearObstacles(job, solid),
 	})
@@ -32,7 +32,7 @@ func (e *Engine) commitSolid(job *designJob, solid *brep.PatchSolid) (string, er
 		return "", err
 	}
 	e.leaveExplore() // the preview would hide the new body
-	text := fmt.Sprintf("%s is now the solid body %q with %d faces.", job.outcome.Name(), result.Feature, result.Stats.Faces)
+	text := fmt.Sprintf("%s is now the solid body %q with %d faces. The largest distance to the design is %.2f mm.", job.outcome.Name(), result.Feature, result.Stats.Faces, deviationMM)
 	if !result.Fused {
 		text += " It is a separate body that overlaps the Preserves, because the host refused the joined solid: " + result.Reason
 	}
@@ -76,7 +76,7 @@ func (e *Engine) designPlate(job *designJob) error {
 }
 
 func (e *Engine) commitPlate(job *designJob, plate *brep.PlatePart) (string, error) {
-	result, err := brep.PromotePlate(e.client, brep.PlateRequest{OutcomeID: job.outcome.ID, Plate: plate, Preserves: bodyKeys(job.study, model.RolePreserve)})
+	result, err := brep.PromotePlate(e.modeling, brep.PlateRequest{OutcomeID: job.outcome.ID, Plate: plate, Preserves: bodyKeys(job.study, model.RolePreserve)})
 	if err != nil {
 		return "", err
 	}

@@ -3,6 +3,7 @@
 package brep
 
 import (
+	"math"
 	"slices"
 
 	"oblikovati.org/generative/generative/voxel"
@@ -26,8 +27,11 @@ const (
 	maxValence = 6
 )
 
-func newQuadEditor(g *surfaceGuide, scale float64) *quadEditor {
-	e := &quadEditor{guide: g, scale: scale, chordMM: g.chordMM * scale * scale / 4, quads: slices.Clone(g.mesh.Quads), live: len(g.mesh.Quads)}
+// baseScale is the edge length before the last split, which halves it.
+const baseScale = 2
+
+func newQuadEditor(g *surfaceGuide) *quadEditor {
+	e := &quadEditor{guide: g, scale: baseScale, chordMM: g.chordMM, quads: slices.Clone(g.mesh.Quads), live: len(g.mesh.Quads)}
 	e.at, e.fans = make([]guidePoint, len(g.mesh.Vertices)), make([][]int32, len(g.mesh.Vertices))
 	voxel.ForEachChunk(len(e.at), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
@@ -157,14 +161,84 @@ func (e *quadEditor) validQuad(p [4]guidePoint) bool {
 	if !facesOutward(p) {
 		return false
 	}
+	return e.cutsNoCorner(p) && e.staysNear(p, e.chordLimit(p))
+}
+
+// staysNear compares the values of chord with a limit.
+func (e *quadEditor) staysNear(p [4]guidePoint, limit float64) bool {
 	var center [3]float64
 	for k := range 4 {
 		center = voxel.Add3(center, voxel.Scale3(p[k].at, 0.25))
-		if distanceTo(e.guide.tree, voxel.Scale3(voxel.Add3(p[k].at, p[(k+1)%4].at), 0.5)) > e.chordMM {
+		if !e.guide.tree.Within(voxel.Scale3(voxel.Add3(p[k].at, p[(k+1)%4].at), 0.5), limit) {
 			return false
 		}
 	}
-	return distanceTo(e.guide.tree, center) <= e.chordMM
+	return e.guide.tree.Within(center, limit)
+}
+
+// cutsNoCorner limits the height of the corner that an edge or a diagonal cuts off. The
+// split does not repair this error, and the samples of chord do not see it, because they
+// measure only from the quad to the isosurface.
+func (e *quadEditor) cutsNoCorner(p [4]guidePoint) bool {
+	strict := isStrict(p)
+	for _, k := range [6][2]int{{0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 2}, {1, 3}} {
+		a, b := &p[k[0]], &p[k[1]]
+		if cornerHeight(a, b) > maxCageError*e.guide.cellMM && (strict || e.isSharp(a, b)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isStrict(p [4]guidePoint) bool { return p[0].strict || p[1].strict || p[2].strict || p[3].strict }
+
+// isSharp reports whether the surface between two points has an edge: the normal turns more
+// than the curvature at the points explains, or the radius is below two cells.
+func (e *quadEditor) isSharp(a, b *guidePoint) bool {
+	const excess = 1.5
+	bend := max(a.bend, b.bend)
+	turn := math.Acos(min(max(voxel.Dot3(a.normal, b.normal), -1), 1))
+	return bend*2*e.guide.cellMM > 1 || turn > excess*bend*voxel.Norm3(voxel.Sub3(a.at, b.at))
+}
+
+// cornerHeight is the height of the triangle between two points and the line where their
+// tangent planes meet. It is zero when the planes meet on the other side.
+func cornerHeight(a, b *guidePoint) float64 {
+	along := voxel.Sub3(b.at, a.at)
+	length := voxel.Norm3(along)
+	if length == 0 {
+		return 0
+	}
+	sinA, sinB := voxel.Dot3(along, a.normal)/length, -voxel.Dot3(along, b.normal)/length
+	if sinA*sinB <= 0 {
+		return 0
+	}
+	sinA, sinB = min(math.Abs(sinA), 1), min(math.Abs(sinB), 1)
+	return length * sinA * sinB / (sinA*math.Sqrt(1-sinB*sinB) + sinB*math.Sqrt(1-sinA*sinA) + 1e-12)
+}
+
+// chord returns the largest distance of the edge centers and the quad center from the
+// isosurface.
+func (e *quadEditor) chord(p [4]guidePoint) float64 {
+	var center [3]float64
+	far := 0.0
+	for k := range 4 {
+		center = voxel.Add3(center, voxel.Scale3(p[k].at, 0.25))
+		far = max(far, distanceTo(e.guide.tree, voxel.Scale3(voxel.Add3(p[k].at, p[(k+1)%4].at), 0.5)))
+	}
+	return max(far, distanceTo(e.guide.tree, center))
+}
+
+// chordPerEdge limits the distance also by the wanted edge length, which is small at a thin
+// member: the accuracy of a coarse cage can be larger than the member.
+const chordPerEdge = 0.275
+
+func (e *quadEditor) chordLimit(p [4]guidePoint) float64 {
+	limit := e.chordMM
+	if isStrict(p) {
+		limit = min(limit, relaxedChord*e.guide.cellMM)
+	}
+	return min(limit, chordPerEdge*e.scale*min(p[0].size, p[1].size, p[2].size, p[3].size))
 }
 
 // fitsAround reports whether the quads of v, without skip, stay valid when v moves.
@@ -208,7 +282,7 @@ func (e *quadEditor) hexagon(q int32, k int) (ring [6]int32, other int32) {
 		}
 	}
 	j := slices.Index(e.quads[other][:], u)
-	return [6]int32{v, e.quads[q][(k+2)%4], e.quads[q][(k+3)%4], u, e.quads[other][(j+2)%4], e.quads[other][(j+3)%4]}, other
+	return [6]int32{v, e.quads[q][(k+2)%4], e.quads[q][(k+3)%4], u, e.quads[other][(j+1)%4], e.quads[other][(j+2)%4]}, other
 }
 
 // rotate turns the edge at corner k of q inside its hexagon when that lowers the valence

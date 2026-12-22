@@ -112,16 +112,19 @@ const foldSamples = 4
 
 // foldedPatches lists the patches whose normal turns away from their center normal. The host
 // would accept such a face, but its trim curves and offsets fail later.
-func (s *PatchSolid) foldedPatches() []int {
-	folded := make([]bool, len(s.Patches))
-	voxel.ForEachChunk(len(folded), func(lo, hi int) {
+func (s *PatchSolid) foldedPatches() []int { return s.selectPatches(s.isFolded) }
+
+// selectPatches returns the numbers of the patches that match.
+func (s *PatchSolid) selectPatches(match func(p *BezierPatch) bool) []int {
+	found := make([]bool, len(s.Patches))
+	voxel.ForEachChunk(len(found), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
-			folded[i] = s.isFolded(&s.Patches[i])
+			found[i] = match(&s.Patches[i])
 		}
 	})
 	var out []int
-	for i, bad := range folded {
-		if bad {
+	for i, yes := range found {
+		if yes {
 			out = append(out, i)
 		}
 	}

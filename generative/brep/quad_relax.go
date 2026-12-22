@@ -2,23 +2,48 @@
 
 package brep
 
-import "oblikovati.org/generative/generative/voxel"
+import (
+	"math"
+
+	"oblikovati.org/generative/generative/voxel"
+)
 
 // relax moves the vertices in the surface. A regular vertex also aligns its edges with the
 // cross field.
 func (e *quadEditor) relax(rounds int) {
-	const none = int32(-1)
 	for range rounds {
 		for v := range int32(len(e.at)) {
 			if len(e.fans[v]) == 0 {
 				continue
 			}
 			// Without the check, a coarse sleeve slides off the end of a thin member.
-			if to := e.relaxed(v); e.fitsAround(v, to, none, e.validQuad) {
+			if to := e.relaxed(v); e.fitsAround(v, to, none, e.validQuad) || e.repairs(v, to) {
 				e.at[v] = to
 			}
 		}
 	}
+}
+
+// repairs accepts a move that brings a quad closer that is already too far from the surface.
+// Such a quad would otherwise hold its corners in place.
+func (e *quadEditor) repairs(v int32, to guidePoint) bool {
+	before := e.farthestAround(v, e.at[v])
+	return before > e.chordMM && e.farthestAround(v, to) < before
+}
+
+// farthestAround returns the largest distance of the quads at v from the isosurface when v
+// moves. A quad that turns over is infinitely far.
+func (e *quadEditor) farthestAround(v int32, to guidePoint) float64 {
+	far := 0.0
+	e.fitsAround(v, to, none, func(p [4]guidePoint) bool {
+		if !facesOutward(p) {
+			far = math.Inf(1)
+			return false
+		}
+		far = max(far, e.chord(p))
+		return true
+	})
+	return far
 }
 
 const alignment = 0.6 // share of the field-aligned target on a cylinder

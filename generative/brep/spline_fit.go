@@ -42,8 +42,8 @@ type clampedSpline struct {
 }
 
 // fitClampedSpline finds n >= 5 poles with the smallest squared distance to the points. It
-// also returns the largest distance.
-func fitClampedSpline(pts []point2, fromDir, toDir point2, n int) ([][2]float64, float64) {
+// also returns the largest distance and its point.
+func fitClampedSpline(pts []point2, fromDir, toDir point2, n int) (poles [][2]float64, worst float64, worstAt int) {
 	at, length := chordParameters(pts)
 	s := clampedSpline{poles: n, from: pts[0], to: pts[len(pts)-1], fromDir: fromDir, toDir: toDir, shortestTangent: 0.1 * length / float64(n-1)}
 	system := newNormalEquations(2 + 2*(n-4))
@@ -57,12 +57,13 @@ func fitClampedSpline(pts []point2, fromDir, toDir point2, n int) ([][2]float64,
 			system.add(row, rest)
 		}
 	}
-	poles := s.assemble(system.solve())
-	worst := 0.0
+	poles = s.assemble(system.solve())
 	for i, p := range pts {
-		worst = max(worst, norm2(sub2(splineAt(poles, at[i]), p)))
+		if d := norm2(sub2(splineAt(poles, at[i]), p)); d > worst {
+			worst, worstAt = d, i
+		}
 	}
-	return poles, worst
+	return poles, worst, worstAt
 }
 
 // addPole adds the share of a pole in the unknowns to the row and returns its known part.

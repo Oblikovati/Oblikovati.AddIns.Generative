@@ -22,15 +22,18 @@ type surfaceGuide struct {
 	most    []float64    // absolute value of the largest curvature
 	dir     [][3]float64 // one arm of the 4-fold cross
 	trust   []float64    // 0 where the curvature gives no direction, 1 on a cylinder
+	radius  []float64    // of the member at the vertex
 	size    []float64    // edge length
-	cellMM  float64
-	chordMM float64 // largest distance of a base quad from the isosurface
+	strict  []bool       // places where an earlier cage was too far away
+	cellMM  float64      // accuracy of the cage
+	chordMM float64      // largest distance of a base quad from the isosurface
 }
 
 // guidePoint is a projected point with its guide values.
 type guidePoint struct {
 	at, normal, dir [3]float64
 	trust, size     float64
+	strict          bool
 	// across is the direction of the largest curvature, and bend is that curvature.
 	across [3]float64
 	bend   float64
@@ -106,6 +109,7 @@ func (g *surfaceGuide) project(p [3]float64) guidePoint {
 		out.normal = voxel.Add3(out.normal, voxel.Scale3(g.normals[v], w[k]))
 		out.trust += w[k] * g.trust[v]
 		out.size += w[k] * g.size[v]
+		out.strict = out.strict || g.strict[v]
 		if w[k] > w[best] {
 			best = k
 		}
@@ -115,9 +119,32 @@ func (g *surfaceGuide) project(p [3]float64) guidePoint {
 	return out
 }
 
+// projectAlong moves p along the normal of the coarse mesh to the isosurface. The closest
+// point of a quad that cuts across a sharp edge is on one of the two faces, but the normal
+// leads to the edge.
+func (g *surfaceGuide) projectAlong(p, normal [3]float64) guidePoint {
+	at, unit := p, voxel.Normalize3(normal)
+	for range 20 {
+		q, hit := g.tree.Closest(at)
+		gap := voxel.Sub3(q, at)
+		step := voxel.Norm3(gap)
+		if step < 0.01*g.cellMM {
+			break
+		}
+		if voxel.Dot3(gap, g.mesh.triangleNormal(g.tris[g.tree.Tris[hit].FaceTag])) < 0 {
+			step = -step // outside
+		}
+		at = voxel.Add3(at, voxel.Scale3(unit, step))
+	}
+	if voxel.Norm3(voxel.Sub3(at, p)) > 3*distanceTo(g.tree, p) {
+		return g.project(p) // the normal does not meet the surface near p
+	}
+	return g.project(at)
+}
+
 // vertexPoint returns the guide values at vertex i.
 func (g *surfaceGuide) vertexPoint(i int) guidePoint {
-	return guidePoint{at: g.mesh.Vertices[i], normal: g.normals[i], dir: g.dir[i], trust: g.trust[i], size: g.size[i], across: g.across[i], bend: g.most[i]}
+	return guidePoint{at: g.mesh.Vertices[i], normal: g.normals[i], dir: g.dir[i], trust: g.trust[i], size: g.size[i], strict: g.strict[i], across: g.across[i], bend: g.most[i]}
 }
 
 func (g *surfaceGuide) barycentric(q [3]float64, t [3]int32) (w [3]float64) {
@@ -139,7 +166,8 @@ type PatchDensity int
 const (
 	// PatchStandard follows the shape with about eight patches around a member.
 	PatchStandard PatchDensity = iota
-	// PatchCoarse gives the smallest file and the fastest host operations.
+	// PatchCoarse gives the smallest file and the fastest host operations, with a tolerance of
+	// about one cell.
 	PatchCoarse
 	// PatchFine gives the best accuracy.
 	PatchFine
@@ -193,38 +221,67 @@ func (d PatchDensity) rule() edgeRule {
 	}
 }
 
+// accuracyCells is the cell size of the accuracy limits, in lattice cells. Coarse gives up
+// accuracy for a small body. The other densities keep the detail of the lattice.
+func (d PatchDensity) accuracyCells() float64 {
+	if d == PatchCoarse {
+		return 3
+	}
+	return 1
+}
+
 const (
 	longestEdge = 12.0 // cells, for flat regions
 	sizeGrowth  = 0.25 // change of the edge length per length on the surface
-	// baseChord: the split halves the edges of the base mesh, which divides the chord error
-	// by about four, except where the quads are unequal.
+	// baseChord: the split halves the edges of the base mesh, which divides the chord error of
+	// a round surface by about four, except where the quads are unequal.
 	baseChord = 3.5
 )
 
-// measureSize sets the edge length from the member radius and the curvature.
-func (g *surfaceGuide) measureSize(rule edgeRule, cellMM float64) {
-	g.size = make([]float64, len(g.mesh.Vertices))
-	g.cellMM, g.chordMM = cellMM, baseChord*rule.chordCells*cellMM
-	voxel.ForEachChunk(len(g.size), func(lo, hi int) {
+// measureRadius finds the member radius at each vertex. The lattice cannot show a member
+// that is thinner than two of its cells.
+func (g *surfaceGuide) measureRadius(latticeMM float64) {
+	g.radius = make([]float64, len(g.mesh.Vertices))
+	voxel.ForEachChunk(len(g.radius), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
-			chord := math.Sqrt(8 * rule.chordCells * cellMM / (g.most[i] + 1e-12))
-			radius := max(g.memberRadius(i, cellMM), cellMM)
-			g.size[i] = min(rule.perRadius*radius, chord, longestEdge*cellMM)
+			g.radius[i] = max(g.memberRadius(i, latticeMM), latticeMM)
 		}
 	})
+}
+
+// measureSize sets the edge length from the member radius and the curvature.
+func (g *surfaceGuide) measureSize(rule edgeRule, cellMM float64) {
+	g.size, g.strict = make([]float64, len(g.mesh.Vertices)), make([]bool, len(g.mesh.Vertices))
+	g.cellMM, g.chordMM = cellMM, baseChord*rule.chordCells*cellMM
+	for i, radius := range g.radius {
+		chord := math.Sqrt(8 * rule.chordCells * cellMM / (g.most[i] + 1e-12))
+		// A member thinner than the accuracy gets shorter edges only if its cage fails.
+		g.size[i] = min(rule.perRadius*max(radius, cellMM), chord, longestEdge*cellMM)
+	}
+	g.smoothSize()
+}
+
+func (g *surfaceGuide) smoothSize() {
 	for g.limitGrowth() {
 	}
 }
 
+// oppositeWall is the cosine between the normals of two walls of one member. tol: angular
+const oppositeWall = -0.5
+
 // memberRadius shrinks a ball that touches the surface at vertex i until it fits inside
 // (Ma et al., 3D medial axis point approximation, 2012). A contact closer than one cell is
 // the start point again, or roughness of the lattice.
+//
+// The ball also shrinks to nothing at a sharp edge, where nothing is thin. So a contact
+// counts only on a wall that looks to the other side.
 func (g *surfaceGuide) memberRadius(i int, cellMM float64) float64 {
 	p, n := g.mesh.Vertices[i], g.normals[i]
 	r := voxel.Norm3(voxel.Sub3(g.tree.Nodes[0].Max, g.tree.Nodes[0].Min))
+	member := r
 	for range 30 {
 		center := voxel.Sub3(p, voxel.Scale3(n, r))
-		q, _ := g.tree.Closest(center)
+		q, tri := g.tree.Closest(center)
 		chord := voxel.Sub3(p, q)
 		depth := voxel.Dot3(n, chord)
 		next := voxel.Dot3(chord, chord) / (2 * depth)
@@ -232,8 +289,11 @@ func (g *surfaceGuide) memberRadius(i int, cellMM float64) float64 {
 			break
 		}
 		r = next
+		if wall := voxel.Normalize3(g.mesh.triangleNormal(g.tris[g.tree.Tris[tri].FaceTag])); voxel.Dot3(n, wall) < oppositeWall {
+			member = r
+		}
 	}
-	return r
+	return member
 }
 
 func (g *surfaceGuide) limitGrowth() bool {

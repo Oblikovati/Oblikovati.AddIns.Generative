@@ -48,16 +48,17 @@ func controlOf(t *testing.T, s namedShape) *QuadMesh {
 	if m, ok := controls[s.name]; ok {
 		return m
 	}
-	cage, _, err := RemeshQuads(isoOf(t, s), RemeshOptions{CellMM: 1})
+	iso := isoOf(t, s)
+	cage, _, err := RemeshQuads(iso, RemeshOptions{CellMM: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	control, err := FitLimitSurface(cage)
+	solid, _, err := FitPatches(cage, iso, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	controls[s.name] = control
-	return control
+	controls[s.name] = solid.Control
+	return solid.Control
 }
 
 // checkContinuity compares both patches along every edge. It returns the largest angle

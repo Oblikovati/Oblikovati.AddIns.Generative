@@ -83,8 +83,8 @@ func TestASlotHasTwoArcsWithTangentJoints(t *testing.T) {
 			}
 		}
 	}
-	if arcs != 2 || off > 0.2 {
-		t.Fatalf("%d arcs, deviation %g (expected 2 and <= 0.2)", arcs, off)
+	if arcs != 2 || off > splineError {
+		t.Fatalf("%d arcs, deviation %g (expected 2 and <= %g)", arcs, off, splineError)
 	}
 	checkJoints(t, got)
 }
@@ -92,8 +92,27 @@ func TestASlotHasTwoArcsWithTangentJoints(t *testing.T) {
 func TestAFreeFormHasSplinesWithTangentJoints(t *testing.T) {
 	wavy := func(p point2) float64 { return norm2(p) - 16 - 2.5*math.Sin(3*math.Atan2(p[1], p[0])) }
 	got, off := fitLoop(implicitPlate(50, wavy).loops()[0], 1)
-	if len(got.Curves) < 2 || off > 0.2 {
-		t.Fatalf("%d curves, deviation %g (expected >= 2 and <= 0.2)", len(got.Curves), off)
+	if len(got.Curves) < 2 || off > splineError {
+		t.Fatalf("%d curves, deviation %g (expected >= 2 and <= %g)", len(got.Curves), off, splineError)
+	}
+	checkJoints(t, got)
+}
+
+// A sharp corner on a long line must not make the poles of the whole line dense.
+func TestALongLineSplitsAtTightCorners(t *testing.T) {
+	star := func(p point2) float64 {
+		return max(math.Abs(p[0])-21, math.Abs(p[1])-21, 6-norm2(sub2(p, point2{21, 21})), 5-norm2(sub2(p, point2{-21, 0})))
+	}
+	got, off := fitLoop(implicitPlate(60, star).loops()[0], 1)
+	poles := 0
+	for _, c := range got.Curves {
+		if len(c.Poles) > maxPoles {
+			t.Fatalf("spline with %d poles (expected <= %d)", len(c.Poles), maxPoles)
+		}
+		poles += len(c.Poles)
+	}
+	if off > 2*splineError || poles > 160 {
+		t.Fatalf("%d poles, deviation %g (expected <= 160 and <= %g)", poles, off, 2*splineError)
 	}
 	checkJoints(t, got)
 }

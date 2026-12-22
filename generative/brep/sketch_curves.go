@@ -28,9 +28,9 @@ func (w *sketchWriter) drawLoop(l PlateLoop) error {
 		if drawn[i], err = w.drawCurve(c); err != nil {
 			return err
 		}
-		if err := w.fixSpline(drawn[i], i > 0 && len(l.Curves[i-1].Poles) > 0); err != nil {
-			return err
-		}
+	}
+	if err := w.fixSplines(l.Curves, drawn); err != nil {
+		return err
 	}
 	if err := w.closeLoop(drawn); err != nil {
 		return err
@@ -78,16 +78,32 @@ func (w *sketchWriter) drawCurve(c PlateCurve) (drawnCurve, error) {
 	return drawnCurve{id: res.EntityID, center: ids[0], first: ids[1], last: ids[2]}, nil
 }
 
-// fixSpline fixes all poles. A spline that follows another spline gets its end points from
-// the joints: a point that is fixed twice makes the sketch over-constrained.
-func (w *sketchWriter) fixSpline(c drawnCurve, followsSpline bool) error {
-	if len(c.poles) == 0 {
-		return nil
+// fixSplines fixes every pole one time. A joint between two splines gets its position from
+// one of them: a point that is fixed twice makes the sketch over-constrained.
+func (w *sketchWriter) fixSplines(curves []PlateCurve, drawn []drawnCurve) error {
+	for i, c := range drawn {
+		if len(c.poles) == 0 {
+			continue
+		}
+		free := c.poles
+		if i > 0 && len(curves[i-1].Poles) > 0 {
+			free = free[1:]
+			if i == len(drawn)-1 && len(curves[0].Poles) > 0 {
+				free = free[:len(free)-1] // the first spline of the loop fixes this joint
+			}
+		}
+		if err := w.fixPoles(c, free); err != nil {
+			return err
+		}
 	}
-	if !followsSpline {
+	return nil
+}
+
+func (w *sketchWriter) fixPoles(c drawnCurve, free []uint64) error {
+	if len(free) == len(c.poles) {
 		return w.constrain(types.GeoConstraintGround, c.id)
 	}
-	for _, p := range c.poles[1 : len(c.poles)-1] {
+	for _, p := range free {
 		if err := w.constrain(types.GeoConstraintFix, p); err != nil {
 			return err
 		}

@@ -20,14 +20,14 @@ func countCalls(log []string, method string) int {
 func TestABusyHostStillGetsTheEndOfTheTransaction(t *testing.T) {
 	h := breptest.NewHost(t)
 	h.Busy = map[string]int{wire.MethodTransactionEnd: 3, wire.MethodTransactionAbort: 2}
-	if err := inTransaction(client.New(h), "test", func() error { return nil }); err != nil {
+	if err := inTransaction(client.New(PatientCaller{Host: h}), "test", func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if n := countCalls(h.Log, wire.MethodTransactionEnd); n != 4 {
 		t.Fatalf("%d end calls (expected 4)", n)
 	}
 	cause := errors.New("no plate")
-	if err := inTransaction(client.New(h), "test", func() error { return cause }); !errors.Is(err, cause) || strings.Contains(err.Error(), notExecuted) {
+	if err := inTransaction(client.New(PatientCaller{Host: h}), "test", func() error { return cause }); !errors.Is(err, cause) || strings.Contains(err.Error(), notExecuted) {
 		t.Fatalf("error %v (expected only the cause)", err)
 	}
 	if n := countCalls(h.Log, wire.MethodTransactionAbort); n != 3 {
@@ -38,7 +38,7 @@ func TestABusyHostStillGetsTheEndOfTheTransaction(t *testing.T) {
 func TestADeadHostGivesAnError(t *testing.T) {
 	h := breptest.NewHost(t)
 	h.Busy = map[string]int{wire.MethodTransactionEnd: 1000}
-	if err := inTransaction(client.New(h), "test", func() error { return nil }); err == nil {
+	if err := inTransaction(client.New(PatientCaller{Host: h}), "test", func() error { return nil }); err == nil {
 		t.Fatal("no error (expected the answer of the host)")
 	}
 	if n := countCalls(h.Log, wire.MethodTransactionEnd); n != busyAttempts {

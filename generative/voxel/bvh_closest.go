@@ -36,6 +36,39 @@ func (b *BVH) Closest(p [3]float64) (q [3]float64, tri int) {
 	return hit.at, hit.tri
 }
 
+// Within reports whether the surface has a point at the distance or closer. It stops at the
+// first such point, so it is much faster than Closest.
+//
+//	near := bvh.Within([3]float64{0, 0, 12}, 0.5)
+func (b *BVH) Within(p [3]float64, distance float64) bool {
+	if b == nil || len(b.Nodes) == 0 {
+		return false
+	}
+	limit := distance * distance
+	stack := [64]int32{0}
+	for sp := 1; sp > 0; {
+		sp--
+		n := &b.Nodes[stack[sp]]
+		switch {
+		case pointAABBDistSq(p, n.Min, n.Max) > limit:
+		case n.Count == 0:
+			sp = b.pushOrderedChildren(&stack, sp, p, n.Left, n.Right)
+		case b.leafWithin(p, n, limit):
+			return true
+		}
+	}
+	return false
+}
+
+func (b *BVH) leafWithin(p [3]float64, n *BVHNode, limitSq float64) bool {
+	for _, t := range b.Tris[n.First : n.First+n.Count] {
+		if distSqTo(p, closestOnTri(p, t)) <= limitSq {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *BVH) closestInLeaf(p [3]float64, n *BVHNode, hit *closestHit) {
 	for i := n.First; i < n.First+n.Count; i++ {
 		c := closestOnTri(p, b.Tris[i])

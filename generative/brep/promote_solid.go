@@ -87,7 +87,7 @@ type solidPromotion struct {
 
 func (p *solidPromotion) release() {
 	for _, h := range p.handles {
-		_ = untilExecuted(func() error { return p.brep.Delete(h) }) // a body that stays only uses memory
+		_ = p.brep.Delete(h) // a body that stays only uses memory
 	}
 }
 

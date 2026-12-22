@@ -11,26 +11,29 @@ import (
 
 // RemeshOptions controls the all-quad cage (#20).
 type RemeshOptions struct {
-	CellMM  float64 // pitch of the design lattice; the accuracy limits are relative to it
+	CellMM  float64 // pitch of the design lattice
 	Density PatchDensity
 }
+
+// AccuracyMM is the cell size that the accuracy limits refer to.
+//
+//	limitMM := 0.35 * opts.AccuracyMM()
+func (o RemeshOptions) AccuracyMM() float64 { return o.CellMM * o.Density.accuracyCells() }
 
 // CageReport holds the measured quality of a cage.
 type CageReport struct {
 	Topology     TopologyReport
 	RegularRatio float64 // share of vertices with valence 4
 	HausdorffMM  float64 // largest distance between the cage and the isosurface
-	UnfoldMM     float64 // largest shift that the repair of folded patches needed
 }
 
 const (
-	// maxCageError is the largest allowed Hausdorff distance, in cells.
+	// maxCageError is the largest allowed Hausdorff distance, in accuracy cells.
 	maxCageError = 0.35
 	// minRegular is the smallest allowed share of vertices with valence 4.
 	minRegular = 0.85
-	// cageAttempts limits the refinement. Each attempt makes the edges shorter.
-	cageAttempts  = 4
-	attemptFactor = 0.8
+	// cageAttempts limits the local refinement.
+	cageAttempts = 8
 )
 
 // RemeshQuads replaces the isosurface with an all-quad cage of the same topology. The edges
@@ -38,7 +41,8 @@ const (
 //
 // The method simplifies the quads of the isosurface with local operations (Tarini et al.,
 // Practical quad mesh simplification, 2010), so the genus cannot change. A last split of
-// every quad leaves the few irregular vertices far apart.
+// every quad leaves the few irregular vertices far apart. Where the cage crosses itself or
+// is too far from the isosurface, the next attempt has shorter edges.
 //
 //	cage, report, err := brep.RemeshQuads(iso, brep.RemeshOptions{CellMM: 0.5})
 func RemeshQuads(iso *QuadMesh, opts RemeshOptions) (*QuadMesh, CageReport, error) {
@@ -49,30 +53,27 @@ func RemeshQuads(iso *QuadMesh, opts RemeshOptions) (*QuadMesh, CageReport, erro
 		return nil, CageReport{}, fmt.Errorf("brep: isosurface is %+v (expected a closed oriented 2-manifold)", topology)
 	}
 	guide := newSurfaceGuide(iso)
-	guide.measureSize(opts.Density.rule(), opts.CellMM)
+	guide.measureRadius(opts.CellMM)
+	guide.measureSize(opts.Density.rule(), opts.AccuracyMM())
+	return guide.refineUntilGood()
+}
+
+func (g *surfaceGuide) refineUntilGood() (*QuadMesh, CageReport, error) {
 	var report CageReport
-	for scale, try := 1.0, 0; try < cageAttempts; scale, try = scale*attemptFactor, try+1 {
-		cage, err := guide.cage(scale)
-		if err != nil {
-			continue
+	var weak []weakSpot
+	for range cageAttempts {
+		var cage *QuadMesh
+		if cage, report, weak = g.cage().mend(); len(weak) == 0 {
+			return cage, report, ValidateSurface(cage)
 		}
-		if report = measureCage(cage, iso, guide.tree); report.acceptable(iso, opts.CellMM) {
-			return cage, report, nil
-		}
+		g.refineAt(weak)
 	}
-	return nil, report, fmt.Errorf("brep: best cage is %+v (expected the genus of the isosurface, regular ratio >= %g, distance <= %g mm)", report, minRegular, maxCageError*opts.CellMM)
+	return nil, report, fmt.Errorf("brep: the cage has %d weak places after %d attempts, first at %.2f mm, with %+v (expected no self-intersection, regular ratio >= %g, distance <= %g mm)", len(weak), cageAttempts, weak[0].at, report, minRegular, maxCageError*g.cellMM)
 }
 
-func (r CageReport) acceptable(iso *QuadMesh, cellMM float64) bool {
-	return r.Topology.ClosedManifold() && r.Topology.Euler() == Inspect(iso).Euler() && r.RegularRatio >= minRegular && r.HausdorffMM <= maxCageError*cellMM
-}
-
-func measureCage(cage, iso *QuadMesh, isoTree *voxel.BVH) CageReport {
-	return CageReport{Topology: Inspect(cage), RegularRatio: cage.RegularRatio(), HausdorffMM: max(cage.farthestFrom(isoTree), iso.farthestFrom(voxel.BuildBVH(cage.TriangleMesh())))}
-}
-
-// farthestFrom samples the vertices, the edge centers, and the quad centers.
-func (m *QuadMesh) farthestFrom(tree *voxel.BVH) float64 {
+// distances samples, for each quad, the vertices, the edge centers, and the quad center. It
+// returns the largest distance to the other surface.
+func (m *QuadMesh) distances(tree *voxel.BVH) []float64 {
 	worst := make([]float64, len(m.Quads))
 	voxel.ForEachChunk(len(m.Quads), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
@@ -84,11 +85,7 @@ func (m *QuadMesh) farthestFrom(tree *voxel.BVH) float64 {
 			worst[i] = max(worst[i], distanceTo(tree, meanOf(m.Vertices, q[:])))
 		}
 	})
-	out := 0.0
-	for _, d := range worst {
-		out = max(out, d)
-	}
-	return out
+	return worst
 }
 
 func distanceTo(tree *voxel.BVH, p [3]float64) float64 {
@@ -97,16 +94,18 @@ func distanceTo(tree *voxel.BVH, p [3]float64) float64 {
 }
 
 const (
-	coarsenRounds = 5
-	relaxRounds   = 12
+	// settled stops the rounds when one round removes a smaller share of the quads.
+	settled     = 0.02
+	relaxRounds = 12
 	// relaxedChord keeps a reserve to maxCageError.
 	relaxedChord = 0.7 * maxCageError
 )
 
 // cage simplifies to double the wanted edge length, splits every quad, and relaxes.
-func (g *surfaceGuide) cage(scale float64) (*QuadMesh, error) {
-	e := newQuadEditor(g, 2*scale)
-	for range coarsenRounds {
+func (g *surfaceGuide) cage() *quadEditor {
+	e := newQuadEditor(g)
+	for before := 0; before == 0 || float64(before-e.live) > settled*float64(before); {
+		before = e.live
 		e.coarsen()
 		e.regularize()
 		e.relax(relaxRounds)
@@ -114,8 +113,7 @@ func (g *surfaceGuide) cage(scale float64) (*QuadMesh, error) {
 	base, at := e.compact()
 	fine := g.split(base, at)
 	fine.relax(2 * relaxRounds)
-	cage, _ := fine.compact()
-	return cage, ValidateSurface(cage)
+	return fine
 }
 
 // diagonalQueue orders the diagonals by length, with a bonus for a better valence.
@@ -247,9 +245,10 @@ func (e *quadEditor) lookAhead(q int32, k int) bool {
 // split divides every quad into four. New vertices go to the isosurface.
 func (g *surfaceGuide) split(m *QuadMesh, at []guidePoint) *quadEditor {
 	fine := subdivideTopology(m)
+	normals := fine.VertexNormals()
 	points := append([]guidePoint(nil), at...)
-	for _, p := range fine.Vertices[len(at):] {
-		points = append(points, g.project(p))
+	for i, p := range fine.Vertices[len(at):] {
+		points = append(points, g.projectAlong(p, normals[len(at)+i]))
 	}
 	e := &quadEditor{guide: g, scale: 1, chordMM: relaxedChord * g.cellMM, at: points, quads: fine.Quads, fans: make([][]int32, len(points)), live: len(fine.Quads)}
 	for i, q := range e.quads {
