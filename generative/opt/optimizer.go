@@ -111,6 +111,18 @@ func (o *Optimizer) advance() (DesignSnapshot, error) {
 	return DesignSnapshot{Log: ev.log, DesignRho: ev.rho, PhysicalRho: st.rhoPhys}, nil
 }
 
+// LimitsMet reports whether a design at the current sharpness satisfies every limit.
+//
+//	if run.Done() && !run.LimitsMet() { run.Extend(10) }
+func (o *Optimizer) LimitsMet() bool {
+	return o.ctl.best != nil && o.ctl.best.violation <= feasibleViolation
+}
+
+// Extend adds steps to the run, for a design that still misses a limit at the end (#16).
+//
+//	run.Extend(10)
+func (o *Optimizer) Extend(steps int) { o.st.cfg.MaxSteps += max(steps, 0) }
+
 // Finish returns the best design at the final projection sharpness.
 //
 //	res, err := run.Finish()

@@ -57,6 +57,26 @@ func forwardWith(t *testing.T, f mfg.StageFactory, build func(mfg.StageFactory) 
 	return out
 }
 
+// TestDeviceHoldsTheBuffersOfParallelOutcomes needs more buffers than one solve: with the
+// former limit of 256, the fourth outcome of a sweep failed (#16).
+func TestDeviceHoldsTheBuffersOfParallelOutcomes(t *testing.T) {
+	dev := openDevice(t, false)
+	var held []gpu.BufferHandle
+	for i := range 1000 {
+		buf, err := dev.AllocBuffer(64)
+		if err != nil {
+			t.Fatalf("buffer %d: %v (expected 1000 live buffers)", i, err)
+		}
+		held = append(held, buf)
+	}
+	for _, buf := range held {
+		if err := dev.FreeBuffer(buf); err != nil {
+			t.Fatalf("FreeBuffer: %v", err)
+		}
+	}
+	dev.TrimIdleBuffers()
+}
+
 func TestVoxelizeDomainHonorsTheBand(t *testing.T) {
 	dev := openDevice(t, false)
 	pad := voxel.BuildBoxMesh("PAD", model.RolePreserve, [3]float64{0, 0, 0}, [3]float64{4, 16, 16})

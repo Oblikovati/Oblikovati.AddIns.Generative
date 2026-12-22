@@ -3,6 +3,7 @@
 package opt_test
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"oblikovati.org/generative/generative/bc"
 	"oblikovati.org/generative/generative/model"
 	"oblikovati.org/generative/generative/opt"
+	"oblikovati.org/generative/generative/solver/cpu"
 	"oblikovati.org/generative/generative/voxel"
 )
 
@@ -68,6 +70,43 @@ func TestOptimizerSnapshotsRestartTheRunAtTheSameState(t *testing.T) {
 	got, want := first.Log, snaps[10].Log
 	if got.Step != 11 || math.Abs(got.VolFrac-want.VolFrac) > 1e-9 || math.Abs(got.MaxStressMPa-want.MaxStressMPa) > 1e-4*want.MaxStressMPa {
 		t.Fatalf("warm start evaluates %+v (expected the state of step 11: %+v)", got, want)
+	}
+}
+
+func TestOptimizerNamesTheCauseOfAFailedAdjoint(t *testing.T) {
+	grid, cases, cfg := smallCantilever(t)
+	cause := errors.New("no free buffer")
+	cfg.StressEvaluator = func(*voxel.BrickGrid, cpu.Stiffness24, opt.StressMatrix144, *bc.ConstraintSet, []float64, []float64, []float64, []float64, [3]float64, float64, cpu.SolveConfig) (float64, float64, []float64, int, error) {
+		return 0, 0, nil, 0, cause
+	}
+	run, err := opt.NewOptimizer(grid, cases, cfg)
+	if err != nil {
+		t.Fatalf("NewOptimizer: %v", err)
+	}
+	if _, err := run.Step(); !errors.Is(err, cause) {
+		t.Fatalf("err = %v (expected the cause from the device)", err)
+	}
+}
+
+func TestExtendGivesARunMoreSteps(t *testing.T) {
+	grid, cases, cfg := smallCantilever(t)
+	cfg.MaxSteps = 2
+	run, err := opt.NewOptimizer(grid, cases, cfg)
+	if err != nil {
+		t.Fatalf("NewOptimizer: %v", err)
+	}
+	if run.LimitsMet() {
+		t.Fatal("limits met before the first step (expected false)")
+	}
+	run.Extend(1)
+	steps := 0
+	for ; !run.Done(); steps++ {
+		if _, err := run.Step(); err != nil {
+			t.Fatalf("Step: %v", err)
+		}
+	}
+	if steps != 3 || !run.LimitsMet() {
+		t.Fatalf("%d steps, limits met %v (expected 3 and true for a small load)", steps, run.LimitsMet())
 	}
 }
 
