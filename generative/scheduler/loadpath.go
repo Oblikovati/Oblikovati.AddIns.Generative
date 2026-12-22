@@ -41,12 +41,10 @@ func supportNodes(set *bc.ConstraintSet) map[int32]bool {
 // reachFrom marks the solid elements that a chain of common faces connects to a start node.
 // A common edge or corner is not a connection, because it cannot carry a moment.
 func reachFrom(lat *voxel.DenseLattice, elemNodes [][8]int32, start map[int32]bool, solid func(e int32) bool) []bool {
-	reached := make([]bool, len(elemNodes))
-	var open []int32
+	reached, open := make([]bool, len(elemNodes)), []int32(nil)
 	visit := func(e int32) {
 		if e >= 0 && !reached[e] && solid(e) {
-			reached[e] = true
-			open = append(open, e)
+			reached[e], open = true, append(open, e)
 		}
 	}
 	for e, nodes := range elemNodes {

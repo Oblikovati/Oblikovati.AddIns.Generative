@@ -87,9 +87,7 @@ func evaluateCheckpoint(d *domain, cfg opt.OptimizeConfig, spec model.Manufactur
 	if cp.Fields, err = outcome.ProjectFields(d.grid, from.rho, res, cp.Surface); err != nil {
 		return cp, err
 	}
-	obj := d.problem.Study.Objective
-	cp.Broken = !holds
-	cp.LimitsMet = holds && res.LimitsMet && meetsLimit(from.log.MinModalHz, obj.MinModalHz) && meetsLimit(from.log.MinBucklingFactor, obj.MinBucklingFactor)
+	cp.Broken, cp.LimitsMet = !holds, holds && res.LimitsMet && stable(from.log, d.problem.Study.Objective)
 	cp.Metrics = metricsOf(res.Log, from.log, mat)
 	cp.Metrics.Cost, err = cost.EstimatePart(surface, spec, mat, d.problem.Study.EffectiveCostRates())
 	return cp, err
@@ -103,6 +101,10 @@ func analyze(d *domain, cfg opt.OptimizeConfig, mat model.MaterialCandidate, rho
 	}
 	cfg.Solve.Tol = resultTol
 	return opt.AnalyzeDesign(d.grid, cases, rho, cfg)
+}
+
+func stable(run opt.StepLog, limits model.Objective) bool {
+	return meetsLimit(run.MinModalHz, limits.MinModalHz) && meetsLimit(run.MinBucklingFactor, limits.MinBucklingFactor)
 }
 
 // meetsLimit accepts the same 1 percent excess as the optimizer.

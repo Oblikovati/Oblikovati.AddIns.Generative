@@ -47,21 +47,29 @@ func (r *fineRun) prepare() error {
 	if err != nil {
 		return err
 	}
-	r.domain = d
-	cfg := r.ws.optimizeConfig(mat)
+	r.domain, r.limit = d, r.ws.cfg.CoarseSteps+r.ws.cfg.FineSteps
+	cfg := r.fineConfig()
 	cfg.InitDesign = centerOnThreshold(field.Prolong(d.grid), level, cfg.Eta)
-	cfg.BetaStart, cfg.BetaMax = fineSharpness, fineSharpness
-	cfg.MMA.MoveLimit = fineMoveLimit
-	r.limit = r.ws.cfg.CoarseSteps + r.ws.cfg.FineSteps
-	cfg.FirstStep, cfg.MaxSteps = r.ws.cfg.CoarseSteps+1, r.limit
 	if r.cfg, r.task.res, err = r.ws.configure(d, cfg, mat, r.job.out.Spec); err != nil {
 		return err
 	}
-	cases, err := d.casesFor(mat)
+	return r.startOptimizer()
+}
+
+func (r *fineRun) fineConfig() opt.OptimizeConfig {
+	cfg := r.ws.optimizeConfig(r.job.out.Material)
+	cfg.BetaStart, cfg.BetaMax = fineSharpness, fineSharpness
+	cfg.MMA.MoveLimit = fineMoveLimit
+	cfg.FirstStep, cfg.MaxSteps = r.ws.cfg.CoarseSteps+1, r.limit
+	return cfg
+}
+
+func (r *fineRun) startOptimizer() error {
+	cases, err := r.domain.casesFor(r.job.out.Material)
 	if err != nil {
 		return err
 	}
-	r.run, err = opt.NewOptimizer(d.grid, cases, r.guarded())
+	r.run, err = opt.NewOptimizer(r.domain.grid, cases, r.guarded())
 	return err
 }
 
