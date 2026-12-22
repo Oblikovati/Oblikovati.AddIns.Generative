@@ -118,7 +118,7 @@ func TestLiveStudyOnARunningHost(t *testing.T) {
 	for _, o := range all {
 		m := o.Final().Metrics
 		t.Logf("%s: %s, tier %d, %.3f kg, safety factor %.2f, %.3f mm, limits met %v", o.Name(), o.Status, o.Tier, m.MassKg, m.MinSafetyFactor, m.MaxDisplacementMM, o.Final().LimitsMet)
-		// the host makes one B-rep face per triangle, and more than about 20,000 faces block it
+		// many triangles in one plane block the host after the import (Oblikovati/Oblikovati#4410)
 		writeSTL(t, filepath.Join(out, o.ID+".stl"), preview.WeldCells(o.Final().Surface, [3]float64{}, 2.5))
 	}
 	if strings.Contains(log.String(), `"level":"ERROR"`) || strings.Contains(log.String(), "degrading") {

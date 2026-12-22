@@ -48,7 +48,8 @@ func (h *liveHost) Call(method string, req []byte) ([]byte, error) {
 	return h.tool(tool, req)
 }
 
-// listMaterials uses get_material, because list_materials of MCPBridge returns only names.
+// listMaterials uses get_material, because the text reply of list_materials contains only names
+// and IDs, and this client does not read the structured reply.
 func (h *liveHost) listMaterials() ([]byte, error) {
 	var list wire.ListMaterialsResult
 	for _, id := range h.materials {
