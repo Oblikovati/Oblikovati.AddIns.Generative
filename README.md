@@ -39,6 +39,11 @@ workbench add-in for Oblikovati (`module oblikovati.org/generative`, `Go 1.27`).
   - `generative/outcome`, `generative/cost`, `generative/report`: Metrics, four checkpoints
     per outcome, Pareto front, surface fields, part cost, and self-contained HTML and
     Markdown reports.
+  - `generative/brep`: CAD models from an outcome. The solid path makes a quad cage from the
+    isosurface, converts it to tangent-continuous NURBS patches, cuts the Obstacles, and joins the
+    Preserves. The plate path (2-axis cutting) makes a fully constrained sketch with
+    parameters, one extrusion, and one combine. The status line gives the measured distance
+    to the design. There is no limit on the number of patches.
   - `generative/preview`: One-click $<1.5\text{ s}$ 15-step $64^3$ Live 3D Previewer
     streaming crack-free Marching-Cubes meshes to `ClientGraphics.AddMesh`.
 - **Vulkan 1.3 Compute Backend (`gpu/`, `CGO_ENABLED=1`):** Isolated plain-C
@@ -58,6 +63,13 @@ displacement, and design role. The studies are saved in the document; the outcom
 in the session. Select an outcome in the table or in the study browser, because the host API
 has no event for a click in a plot.
 
+The outcome panel has three commands for the selected outcome. *Design from Outcome* makes one
+B-rep body with the selected patch density: Coarse gives fewer faces, Standard and Fine keep
+the full detail of the lattice. *Sketch and Extrude* rebuilds a 2-axis cutting outcome as
+native features. *Export Mesh* writes STL or OBJ. If the host refuses the joined solid, the
+result is a separate body that overlaps the exact Preserves, and the status line gives the
+reason.
+
 ## Build and Verification
 
 ```bash
@@ -66,6 +78,8 @@ make ci-local
 
 `livetest/e2e_m4_explore.py` runs a study with 3 materials and 3 methods on the bodies and
 materials of a running Rust host, writes the report, and captures each outcome in the
-viewport. It needs `Oblikovati.AddIns.MCPBridge`. `livetest/e2e_m2_previewer.py` drives the
+viewport. `livetest/e2e_m5_design.py` makes native features, a solid, and mesh files from
+two computed outcomes; it skips the solid until `Oblikovati.AddIns.MCPBridge#112` is closed.
+Both need `Oblikovati.AddIns.MCPBridge`. `livetest/e2e_m2_previewer.py` drives the
 workbench itself; it is blocked until the host keeps the UI state of add-ins between calls
 (`Oblikovati#4387`).
